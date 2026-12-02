@@ -1944,7 +1944,7 @@ const $recipeImportStatus = document.getElementById("recipe-import-status");
     const baseUnit = normalizeCostUnit(nutritionSnapshot?.servingBaseUnit || "g");
     const unitWeightSpec = resolveUnitWeightSpec(nutritionSnapshot) || resolveUnitWeightSpec(product);
     const normalizedQty = convertQtyByUnitWithUnitWeight(qty, unit, baseUnit, unitWeightSpec);
-    if (!(normalizedQty >= 0) || !(baseQty > 0)) return { calculable: false, totals: normalizeMacros({}) };
+    if (!nutritionSnapshot || normalizedQty == null || !(normalizedQty >= 0) || !(baseQty > 0)) return { calculable: false, totals: normalizeMacros({}) };
     const ratio = normalizedQty / baseQty;
     return {
       calculable: true,
@@ -2122,7 +2122,7 @@ const $recipeImportStatus = document.getElementById("recipe-import-status");
     if (!(effectivePrice > 0) || !base || !(intakeQty >= 0) || !intakeUnit) return null;
     const unitWeightSpec = resolveUnitWeightSpec(product);
     const intakeInBaseUnit = convertQtyByUnitWithUnitWeight(intakeQty, intakeUnit, base.unit, unitWeightSpec);
-    if (!(intakeInBaseUnit >= 0) || !(Number(base.qty) > 0)) return null;
+    if (intakeInBaseUnit == null || !(intakeInBaseUnit >= 0) || !(Number(base.qty) > 0)) return null;
     return (intakeInBaseUnit / Number(base.qty)) * effectivePrice;
   }
 

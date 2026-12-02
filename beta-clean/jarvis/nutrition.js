@@ -47,6 +47,12 @@ async function applyEffects({data,old,next,actor,c}){
 }
 async function run({data,b,name,now,revision,c,actor}){
  data.recipes??={};data.recipes.nutrition??={};const root=data.recipes.nutrition;
+ if(name==='nutrition_targets_update'){
+  const old=root.macroTargets||root.goals||{};
+  if(revision(old)!==b.expectedRevision)fail('REVISION_CONFLICT');
+  let v;try{v=business.updateMacroTargets(old,b.patch);}catch(e){fail(e.message,400);}
+  root.macroTargets=v;return {item:item('macroTargets',v,revision)};
+ }
  if(name==='nutrition_product_create'||name==='nutrition_product_update'){
   const entries=root.products??={};
   const old=b.id?rows(entries).find(p=>p.id===b.id):null;
@@ -59,6 +65,11 @@ async function run({data,b,name,now,revision,c,actor}){
   const v={...(old||{}),...input,id,macros:business.knownMacros({...old?.macros,...input.macros}),source:old?.source||'manual',createdAt:old?.createdAt||now.getTime(),updatedAt:now.getTime()};
   if(rows(entries).some(p=>p.id!==id&&fold(p.name)===fold(v.name)&&fold(p.brand)===fold(v.brand)))fail('PRODUCT_ALREADY_EXISTS');
   if(!!v.unitWeightQty!==!!v.unitWeightUnit)fail('UNIT_WEIGHT_PAIR_REQUIRED',400);
+  if(input.price!==undefined||input.packageAmount!==undefined||input.packageUnit!==undefined){
+   if(v.price!=null){if(!(v.packageAmount>0)||!business.normalizeUnit(v.packageUnit))fail('PRICE_PACKAGE_REQUIRED',400);if(v.financeProductId)fail('PRICE_LINKED_TO_FINANCE',409);}
+   if((v.packageAmount==null)!==(v.packageUnit==null))fail('PRICE_PACKAGE_PAIR_REQUIRED',400);
+   v.priceBaseQty=v.packageAmount??null;v.priceBaseUnit=v.packageUnit??'';
+  }
   v.servingBaseGrams=v.baseQuantity;v.servingBaseUnit=v.baseUnit;
   if(Array.isArray(entries)){const index=entries.findIndex(p=>p?.id===id);if(index<0)entries.push(v);else entries[index]=v;}else entries[id]=v;
   return {item:item(id,v,revision),warnings:Object.values(v.macros).includes(null)?['NUTRIENTS_INCOMPLETE: no se han inventado nutrientes ausentes.']:[]};

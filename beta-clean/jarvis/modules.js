@@ -1,5 +1,5 @@
 'use strict';
-const crypto=require('node:crypto');
+const crypto=require('node:crypto'),nutritionBusiness=require('../scripts/shared/services/nutrition-business');
 const fail=(code,status=409)=>{throw Object.assign(new Error(code),{status});};
 const fold=v=>String(v||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ').trim();
 const objectRows=v=>Array.isArray(v)?v.map((data,i)=>[String(data?.id||i),data]):Object.entries(v||{}).filter(([id])=>id!=='_init');
@@ -37,12 +37,13 @@ function runQuery(data,module,b,revision){
  const result={items,total:rows.length,nextOffset:b.offset+b.limit<rows.length?b.offset+b.limit:null};
  if(module==='nutrition'&&b.collection==='macroTargets'){
    const targets=container(data,module).macroTargets||container(data,module).goals;
-   result.summary=targets||null;result.items=[];result.total=targets?1:0;result.nextOffset=null;
+   result.summary=targets?{...targets,nutrientLimits:nutritionBusiness.dailyNutrientLimits(targets)}:null;result.items=[];result.total=targets?1:0;result.nextOffset=null;
  }
  if(module==='nutrition'&&b.collection==='dailyLogsByDate'){
    const macros={kcal:0,protein:0,carbs:0,fat:0};let missing=0,entries=0;
    for(const [,day] of rows)for(const meal of Object.values(day.meals||{}))for(const e of meal.entries||[]){entries++;for(const k of Object.keys(macros)){if(!e.missingMacros?.includes(k)&&typeof e.macrosSnapshot?.[k]==='number')macros[k]+=e.macrosSnapshot[k]*Number(e.servingsCount||1);else missing++;}}
-   result.summary={entries,knownMacros:macros,complete:missing===0,missingValues:missing};
+   const targets=container(data,module).macroTargets||container(data,module).goals||{};const byDate=Object.fromEntries(rows.map(([id,day])=>[id,nutritionBusiness.trackedSummary(Object.values(day.meals||{}).flatMap(m=>m.entries||[]),targets)]));
+   result.summary={entries,knownMacros:macros,complete:missing===0,missingValues:missing,trackedByDate:byDate,nutrientLimits:nutritionBusiness.dailyNutrientLimits(targets)};
  }
  return result;
 }

@@ -13,11 +13,11 @@ function recipeSnapshot(recipe,products,ctx){
 }
 function recipeMacros(r,servings){
  const derivedComplete=r.calculableNutrition===undefined||r.calculableNutrition>0&&r.calculableNutrition>=r.ingredients?.length;
- if(r.nutritionPerServing&&derivedComplete)return business.knownMacros(r.nutritionPerServing,servings);
+ if(r.nutritionPerServing&&derivedComplete&&business.trackedKeys.every(k=>typeof r.nutritionPerServing[k]==='number'))return business.knownMacros(r.nutritionPerServing,servings);
  const yieldCount=Number(r.servings||r.yield||r.portions);
- if(r.nutritionTotals&&yieldCount>0&&derivedComplete)return business.knownMacros(r.nutritionTotals,servings/yieldCount);
- if(!(yieldCount>0)||!r.ingredients?.length)return business.knownMacros({});
- const total={carbs:0,protein:0,fat:0,kcal:0};
+ if(r.nutritionTotals&&yieldCount>0&&derivedComplete&&business.trackedKeys.every(k=>typeof r.nutritionTotals[k]==='number'))return business.knownMacros(r.nutritionTotals,servings/yieldCount);
+ if(!(yieldCount>0)||!r.ingredients?.length)return derivedComplete&&r.nutritionPerServing?business.knownMacros(r.nutritionPerServing,servings):derivedComplete&&yieldCount>0&&r.nutritionTotals?business.knownMacros(r.nutritionTotals,servings/yieldCount):business.knownMacros({});
+ const total={carbs:0,protein:0,fat:0,kcal:0,caffeineMg:0,sugarsG:0,freeSugarsG:0};
  for(const ing of r.ingredients){
   const n=ing.nutritionSnapshot,raw=ing.qty,qty=raw!==null&&raw!==''&&raw!==undefined?Number(raw):NaN;
   const unit=business.normalizeUnit(ing.unit),baseUnit=n?.servingBaseUnit;
@@ -25,7 +25,7 @@ function recipeMacros(r,servings){
   const known=normalized!==null&&n?.servingBaseQty>0?business.knownMacros(n.macrosPerBase,normalized/n.servingBaseQty):business.knownMacros({});
   for(const k of Object.keys(total))total[k]=total[k]===null||known[k]===null?null:total[k]+known[k];
  }
- return business.knownMacros(total,servings/yieldCount);
+ const computed=business.knownMacros(total,servings/yieldCount);const derived=derivedComplete?(r.nutritionPerServing?business.knownMacros(r.nutritionPerServing,servings):r.nutritionTotals?business.knownMacros(r.nutritionTotals,servings/yieldCount):null):null;if(derived)for(const k of Object.keys(derived))if(derived[k]!==null)computed[k]=derived[k];return computed;
 }
 async function applyEffects({data,old,next,actor,c}){
  const plans=new Map();
@@ -107,7 +107,7 @@ async function run({data,b,name,now,revision,c,actor}){
    entry=business.recipeEntry(snap,servings,meal,{id,now:now.getTime(),computedCost:null,sideEffects});entry.macrosSnapshot=recipeMacros(snap,servings);
   }
   entry.entryId=id;entry.source={kind:'jarvis'};entry.servingsCount=old?.entry.servingsCount||1;entry.createdAt=old?.entry.createdAt||now.getTime();entry.updatedAt=now.getTime();entry.notes=p.notes??old?.entry.notes??'';
-  entry.missingMacros=Object.entries(entry.macrosSnapshot).filter(([,v])=>v===null).map(([k])=>k);
+  entry.missingMacros=Object.entries(entry.macrosSnapshot).filter(([k,v])=>v===null&&!business.trackedKeys.includes(k)).map(([k])=>k);
   next={date,meal,entry};
  }
  await applyEffects({data,old,next,actor,c});

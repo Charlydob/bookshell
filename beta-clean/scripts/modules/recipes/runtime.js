@@ -478,6 +478,10 @@ if ($viewRecipes) {
   const $macroProductProtein = document.getElementById("macro-product-protein");
   const $macroProductFat = document.getElementById("macro-product-fat");
   const $macroProductKcal = document.getElementById("macro-product-kcal");
+  const trackedProductInputs=Object.fromEntries(["caffeineMg","sugarsG","freeSugarsG"].map(k=>[k,document.getElementById('macro-product-'+k)]));
+  const trackedManualInputs=Object.fromEntries(["caffeineMg","sugarsG","freeSugarsG"].map(k=>[k,document.getElementById('macro-manual-'+k)]));
+  function setTrackedInputs(inputs,macros){for(const [k,input] of Object.entries(inputs))setInputCurrentPlaceholder(input,macros?.[k]??'', 'Desconocido');}
+  function readTrackedInputs(inputs){return Object.fromEntries(Object.entries(inputs).map(([k,input])=>{const v=getInputNumberOrCurrent(input,null);return [k,typeof v==='number'&&v>=0?v:null];}));}
   const $macroProductNutriSegmented = document.getElementById("macro-product-nutri-segmented");
   const $macroProductGrams = document.getElementById("macro-product-grams");
   const $macroProductGramsUnit = document.getElementById("macro-product-grams-unit");
@@ -1530,6 +1534,7 @@ const $recipeImportStatus = document.getElementById("recipe-import-status");
       protein: Number(macros.protein) || 0,
       fat: Number(macros.fat) || 0,
       kcal: Number(macros.kcal) || 0,
+      ...globalThis.BookshellNutrition.trackedNutrients(macros),
     };
   }
 
@@ -1541,6 +1546,7 @@ const $recipeImportStatus = document.getElementById("recipe-import-status");
       protein: aa.protein + bb.protein,
       fat: aa.fat + bb.fat,
       kcal: aa.kcal + bb.kcal,
+      ...Object.fromEntries(globalThis.BookshellNutrition.trackedKeys.map(k=>[k,aa[k]===null||bb[k]===null?null:aa[k]+bb[k]])),
     };
   }
 
@@ -1760,6 +1766,7 @@ const $recipeImportStatus = document.getElementById("recipe-import-status");
       protein: (Number(base.protein) || 0) * count,
       fat: (Number(base.fat) || 0) * count,
       kcal: (Number(base.kcal) || 0) * count,
+      ...globalThis.BookshellNutrition.trackedNutrients(base,count),
     });
   }
 
@@ -1946,6 +1953,7 @@ const $recipeImportStatus = document.getElementById("recipe-import-status");
         protein: macrosPerBase.protein * ratio,
         fat: macrosPerBase.fat * ratio,
         kcal: macrosPerBase.kcal * ratio,
+        ...globalThis.BookshellNutrition.trackedNutrients(macrosPerBase,ratio),
       }),
     };
   }
@@ -2068,7 +2076,7 @@ const $recipeImportStatus = document.getElementById("recipe-import-status");
   }
   function recalculateRecipeDerivedData(recipe) {
     const ingredients = Array.isArray(recipe?.ingredients) ? recipe.ingredients : [];
-    let totals = normalizeMacros({});
+    let totals = normalizeMacros({caffeineMg:0,sugarsG:0,freeSugarsG:0});
     let totalCost = 0;
     let calculableNutrition = 0;
     let calculableCost = 0;
@@ -2080,7 +2088,7 @@ const $recipeImportStatus = document.getElementById("recipe-import-status");
       if (nutrition.calculable) {
         totals = plusMacros(totals, nutrition.totals);
         calculableNutrition += 1;
-      }
+      } else for(const k of globalThis.BookshellNutrition.trackedKeys)totals[k]=null;
       if (cost.calculable) {
         totalCost += Number(cost.value) || 0;
         calculableCost += 1;
@@ -2093,12 +2101,13 @@ const $recipeImportStatus = document.getElementById("recipe-import-status");
       protein: servings > 0 ? totals.protein / servings : 0,
       fat: servings > 0 ? totals.fat / servings : 0,
       kcal: servings > 0 ? totals.kcal / servings : 0,
+      ...globalThis.BookshellNutrition.trackedNutrients(totals,servings>0?1/servings:0),
     };
     return {
       ...recipe,
       ingredients: normalizedIngredients,
-      nutritionTotals: normalizeMacros(totals),
-      nutritionPerServing: normalizeMacros(perServing),
+      nutritionTotals: normalizeMacros(ingredients.length?totals:{...totals,caffeineMg:null,sugarsG:null,freeSugarsG:null}),
+      nutritionPerServing: normalizeMacros(ingredients.length?perServing:{...perServing,caffeineMg:null,sugarsG:null,freeSugarsG:null}),
       totalCost: Number(totalCost) || 0,
       calculableNutrition,
       calculableCost,
@@ -6803,6 +6812,9 @@ $recipeImportBtn?.addEventListener("click", () => {
     ];
     const kcalItems = [{ key: "kcal", label: "Calorías", unit: "kcal", step: 10 }];
 
+    const tracked=globalThis.BookshellNutrition.trackedSummary(mealOrder.flatMap(m=>log.meals[m].entries||[]),macroTargets);
+    const fmtTracked=n=>Number(n.toFixed(2)).toLocaleString("es-ES");
+    const trackedCards=[["caffeineMg","Cafeína","mg"],["sugarsG","Azúcares totales","g"],["freeSugarsG","Azúcares libres (5% kcal)","g"]].map(([key,label,unit])=>{const v=tracked[key],limit=v.limit,excess=limit!==null&&v.known>limit;return `<div class="macro-stat ${excess?"is-excess":""}"><div class="macro-stat-title">${label}</div><div class="macro-stat-value">${v.missing&&v.known===0?"—":fmtTracked(v.known)+" "+unit}${limit===null?"":" / "+fmtTracked(limit)+" "+unit}</div>${limit===null?"":`<div class="macro-progress"><span style="width:${Math.min(100,v.known/limit*100)}%"></span></div>`}<div class="hint">${v.missing?`${v.missing} registros sin dato; total parcial`:limit===null?"Sin límite de azúcar total":excess?`${fmtTracked(v.excess)} ${unit} de exceso`:`Margen ${fmtTracked(v.remaining)} ${unit}`}</div></div>`;}).join("");
     $macroSummaryGrid.innerHTML = `
       <div class="macro-summary-group macro-summary-group-kcal">
         ${kcalItems.map(buildStatHtml).join("")}
@@ -6810,6 +6822,7 @@ $recipeImportBtn?.addEventListener("click", () => {
       <div class="macro-summary-group macro-summary-group-macros">
         ${macroItems.map(buildStatHtml).join("")}
       </div>
+      <div class="macro-summary-group macro-summary-group-macros">${trackedCards}</div>
       <div class="macro-summary-group macro-summary-group-cost">
         <div class="macro-stat macro-stat-cost">
           <div class="macro-stat-title">Gasto comida (estimado)</div>
@@ -6864,7 +6877,7 @@ $recipeImportBtn?.addEventListener("click", () => {
       <div class="contenido-comida-lista">
       <strong id="nombre-alimento-lista">${entry.emoji ? `<span class="macro-entry-emoji">${entry.emoji}</span>` : ""} ${escapeHtml(entry.nameSnapshot)}</strong>
       <div class="hint" id="cantidad-comida">${quantityLabel}${entry.missingMacros?.length ? " · Nutrientes incompletos" : ""}</div>
-      <div class="hint macro-recipe-inline-kpis">C ${roundMacro(entryMacros.carbs)} · P ${roundMacro(entryMacros.protein)} · G ${roundMacro(entryMacros.fat)} · ${entryCost.cost == null ? "Coste n/d" : formatCurrency(entryCost.cost)}</div>
+      <div class="hint macro-recipe-inline-kpis">C ${roundMacro(entryMacros.carbs)} · P ${roundMacro(entryMacros.protein)} · G ${roundMacro(entryMacros.fat)}${globalThis.BookshellNutrition.trackedKeys.map((k,i)=>entryMacros[k]===null?"":` · ${["Cafeína","Azúcar","Libre"][i]} ${roundMacro(entryMacros[k])}${i===0?"mg":"g"}`).join("")} · ${entryCost.cost == null ? "Coste n/d" : formatCurrency(entryCost.cost)}</div>
       </div>
       </button>
       <div class="macro-entry-right">
@@ -6923,6 +6936,7 @@ $recipeImportBtn?.addEventListener("click", () => {
     setInputCurrentPlaceholder($macroManualProtein, "0", "0");
     setInputCurrentPlaceholder($macroManualFat, "0", "0");
     setInputCurrentPlaceholder($macroManualKcal, "0", "0");
+    setTrackedInputs(trackedManualInputs,{});
     setNutriSegmentedValue($macroManualNutriSegmented, "");
   }
 
@@ -7035,6 +7049,7 @@ $recipeImportBtn?.addEventListener("click", () => {
         protein: getInputNumberOrCurrent($macroProductProtein, 0) || 0,
         fat: getInputNumberOrCurrent($macroProductFat, 0) || 0,
         kcal: getInputNumberOrCurrent($macroProductKcal, 0) || 0,
+        ...readTrackedInputs(trackedProductInputs),
       },
     };
   }
@@ -7417,6 +7432,7 @@ $recipeImportBtn?.addEventListener("click", () => {
     setInputCurrentPlaceholder($macroProductProtein, Number.isFinite(Number(product.macros?.protein)) ? String(Number(product.macros?.protein) || 0) : "", "0");
     setInputCurrentPlaceholder($macroProductFat, Number.isFinite(Number(product.macros?.fat)) ? String(Number(product.macros?.fat) || 0) : "", "0");
     setInputCurrentPlaceholder($macroProductKcal, Number.isFinite(Number(product.macros?.kcal)) ? String(Number(product.macros?.kcal) || 0) : "", "0");
+    setTrackedInputs(trackedProductInputs,product.macros);
     if ($macroProductNutriSegmented) {
       const manualNutri = normalizeNutriScoreValue(product.manualNutriScore || "");
       $macroProductNutriSegmented.dataset.value = manualNutri || "";
@@ -7485,6 +7501,7 @@ $recipeImportBtn?.addEventListener("click", () => {
           protein: (Number(entry.macrosSnapshot.protein) || 0) / normalizedForPer100 * 100,
           fat: (Number(entry.macrosSnapshot.fat) || 0) / normalizedForPer100 * 100,
           kcal: (Number(entry.macrosSnapshot.kcal) || 0) / normalizedForPer100 * 100,
+          ...globalThis.BookshellNutrition.trackedNutrients(entry.macrosSnapshot,100/normalizedForPer100),
         }
         : { carbs: 0, protein: 0, fat: 0, kcal: 0 };
       const fallback = {
@@ -7517,6 +7534,7 @@ $recipeImportBtn?.addEventListener("click", () => {
           protein: (Number(base.protein) || 0) * next,
           fat: (Number(base.fat) || 0) * next,
           kcal: (Number(base.kcal) || 0) * next,
+          ...globalThis.BookshellNutrition.trackedNutrients(entry.macrosSnapshot,next/current),
         });
         entry.sideEffects = buildRecipeSideEffects(recipe, next);
         applyRecipeSideEffects(prevEffects, selectedMacroDate, -1, "recipe_servings_old");
@@ -7529,6 +7547,7 @@ $recipeImportBtn?.addEventListener("click", () => {
           protein: (Number(entry.macrosSnapshot?.protein) || 0) * factor,
           fat: (Number(entry.macrosSnapshot?.fat) || 0) * factor,
           kcal: (Number(entry.macrosSnapshot?.kcal) || 0) * factor,
+          ...globalThis.BookshellNutrition.trackedNutrients(entry.macrosSnapshot,factor),
         });
       }
 
@@ -7919,6 +7938,7 @@ $recipeImportBtn?.addEventListener("click", () => {
       protein: perServing.protein * servings,
       fat: perServing.fat * servings,
       kcal: perServing.kcal * servings,
+      ...globalThis.BookshellNutrition.trackedNutrients(perServing,servings),
     });
     entry.computedCost = Number.isFinite(Number(nextRecipe.totalCost)) ? Number(nextRecipe.totalCost) : null;
     entry.sideEffects = buildRecipeSideEffects(nextRecipe, servings);
@@ -10084,6 +10104,7 @@ $recipeImportBtn?.addEventListener("click", () => {
     setInputCurrentPlaceholder($macroManualProtein, String(product.macros?.protein ?? 0), "0");
     setInputCurrentPlaceholder($macroManualFat, String(product.macros?.fat ?? 0), "0");
     setInputCurrentPlaceholder($macroManualKcal, String(product.macros?.kcal ?? 0), "0");
+    setTrackedInputs(trackedManualInputs,product.macros);
     setInputCurrentPlaceholder($macroManualBase, "100", "100");
     setNutriSegmentedValue($macroManualNutriSegmented, product.manualNutriScore || product.importedNutriScore || product.nutriScore || "");
   }
@@ -10842,6 +10863,7 @@ $recipeImportBtn?.addEventListener("click", () => {
         protein: getInputNumberOrCurrent($macroManualProtein, 0) || 0,
         fat: getInputNumberOrCurrent($macroManualFat, 0) || 0,
         kcal: getInputNumberOrCurrent($macroManualKcal, 0) || 0,
+        ...readTrackedInputs(trackedManualInputs),
       },
       manualNutriScore: normalizeNutriScoreValue($macroManualNutriSegmented?.dataset.value || ""),
       price: null,
@@ -10868,6 +10890,7 @@ $recipeImportBtn?.addEventListener("click", () => {
     $macroProductProtein,
     $macroProductFat,
     $macroProductKcal,
+    ...Object.values(trackedProductInputs),
     $macroProductPackageAmount,
     $macroProductPackageUnit,
     $macroProductGrams,
@@ -10955,6 +10978,7 @@ $recipeImportBtn?.addEventListener("click", () => {
     setInputCurrentPlaceholder($macroProductProtein, String(Number(pdt.macros?.protein) || 0), "0");
     setInputCurrentPlaceholder($macroProductFat, String(Number(pdt.macros?.fat) || 0), "0");
     setInputCurrentPlaceholder($macroProductKcal, String(Number(pdt.macros?.kcal) || 0), "0");
+    setTrackedInputs(trackedProductInputs,pdt.macros);
     _macroProductDraft = {
       ...(_macroProductDraft || {}),
       importedNutriScore: normalizeNutriScoreValue(pdt.importedNutriScore || pdt.nutriScore),

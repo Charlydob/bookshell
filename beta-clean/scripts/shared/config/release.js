@@ -1,8 +1,8 @@
 (function publishBookshellRelease(root) {
   const release = Object.freeze({
-    version: "2026-11-21-pwa-zoom1",
-    build: "pwa-zoom1",
-    releasedAt: "2026-11-21",
+    version: "2026-12-02-nutrition1",
+    build: "nutrition1",
+    releasedAt: "2026-12-02",
     cachePrefix: "bookshell-",
   });
 

@@ -1,6 +1,23 @@
 /* Native nutrition consumption calculations, units and side effects; no IO. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.BookshellNutrition=api;})(globalThis,function(){
 'use strict';
+const trackedKeys=['caffeineMg','sugarsG','freeSugarsG'];
+function trackedNutrients(values={},ratio=1){return Object.fromEntries(trackedKeys.map(k=>[k,typeof values?.[k]==='number'&&Number.isFinite(values[k])&&values[k]>=0?values[k]*ratio:null]));}
+function dailyNutrientLimits(targets={}){const kcal=Number(targets?.kcalTarget??targets?.kcal);return {caffeineMg:400,sugarsG:null,freeSugarsG:Number.isFinite(kcal)&&kcal>0?kcal*0.05/4:null};}
+function trackedSummary(entries=[],targets={}){const limits=dailyNutrientLimits(targets);return Object.fromEntries(trackedKeys.map(k=>{let known=0,missing=0;for(const e of entries){const v=trackedNutrients(e.macrosSnapshot||e.macros||e.macroSnapshot||{})[k];if(v===null||e.missingMacros?.includes(k)){missing++;continue;}const count=Number(e.servingsCount??1);if(!Number.isFinite(count)||count<=0){missing++;continue;}known+=v*count;}const limit=limits[k];return [k,{known,missing,complete:missing===0,limit,remaining:limit===null||missing>0?null:Math.max(0,limit-known),excess:limit===null?null:Math.max(0,known-limit)}];}));}
+function updateMacroTargets(old={},patch={}){
+ const keys=['carbs','protein','fat'], factor={carbs:4,protein:4,fat:9}, defaults={carbs:0.33,protein:0.26,fat:0.41};
+ const specified=keys.filter(k=>patch[k+'_g']!==undefined), missing=keys.filter(k=>!specified.includes(k));
+ const fixed=specified.reduce((sum,k)=>sum+patch[k+'_g']*factor[k],0);
+ const kcal=patch.kcalTarget??(missing.length===0?fixed:Number(old.kcalTarget??old.kcal??2200));
+ if(!Number.isFinite(kcal)||kcal<=0||kcal>10000||fixed>kcal+0.000001||(!missing.length&&Math.abs(fixed-kcal)>0.000001))throw Error('MACRO_ENERGY_MISMATCH');
+ const weights=Object.fromEntries(missing.map(k=>[k,Number.isFinite(old[k+'_pct'])&&old[k+'_pct']>=0?old[k+'_pct']:Number.isFinite(old[k+'_g'])&&old[k+'_g']>=0?old[k+'_g']*factor[k]/kcal:defaults[k]]));
+ let totalWeight=Object.values(weights).reduce((a,b)=>a+b,0);
+ if(!totalWeight){for(const k of missing)weights[k]=defaults[k];totalWeight=Object.values(weights).reduce((a,b)=>a+b,0);}
+ const result={...old,kcalTarget:kcal};
+ for(const k of keys){const grams=specified.includes(k)?patch[k+'_g']:Math.max(0,kcal-fixed)*weights[k]/totalWeight/factor[k];result[k+'_g']=grams;result[k+'_pct']=grams*factor[k]/kcal;}
+ return result;
+}
 const mealOrder=['breakfast','lunch','dinner','snacks'];
 function normalizeUnit(v){return normalizeCostUnit(v);}
 function normalizeMacros(macros = {}) {
@@ -9,6 +26,7 @@ function normalizeMacros(macros = {}) {
       protein: Number(macros.protein) || 0,
       fat: Number(macros.fat) || 0,
       kcal: Number(macros.kcal) || 0,
+      ...trackedNutrients(macros),
     };
   }
 function calcProductMacros(product, grams = 0) {
@@ -20,6 +38,7 @@ function calcProductMacros(product, grams = 0) {
       protein: (Number(p.macros?.protein) || 0) * ratio,
       fat: (Number(p.macros?.fat) || 0) * ratio,
       kcal: (Number(p.macros?.kcal) || 0) * ratio,
+      ...trackedNutrients(p.macros,ratio),
     };
   }
 function normalizeCostUnit(unit) {
@@ -81,7 +100,7 @@ function convertAmountWithProduct(product, value, fromUnit, toUnit) {
     return convertQtyByUnitWithUnitWeight(value, fromUnit, toUnit, resolveUnitWeightSpec(product));
   }
 
-function knownMacros(macros,ratio=1){return Object.fromEntries(['carbs','protein','fat','kcal'].map(k=>[k,typeof macros?.[k]==='number'&&Number.isFinite(macros[k])&&macros[k]>=0?macros[k]*ratio:null]));}
+function knownMacros(macros,ratio=1){return Object.fromEntries(['carbs','protein','fat','kcal',...trackedKeys].map(k=>[k,typeof macros?.[k]==='number'&&Number.isFinite(macros[k])&&macros[k]>=0?macros[k]*ratio:null]));}
 function preserveEntryMacros(entry){const values=entry?.macrosSnapshot||entry?.macros||entry?.macroSnapshot||{};return entry?.missingMacros?.length?Object.fromEntries(Object.entries(knownMacros(values)).map(([k,v])=>[k,entry.missingMacros.includes(k)?null:v])):normalizeMacros(values);}
 function context(nutritionProducts=[],financeProducts=[],generateId=()=>globalThis.crypto.randomUUID(),now=Date.now()){
 function resolveProductPackageSpec(product) {
@@ -165,12 +184,12 @@ function calculateProductConsumedCost(product, consumedQty, consumedUnit) {
     if (!(effectivePrice > 0) || !base || !(intakeQty >= 0) || !intakeUnit) return null;
     const unitWeightSpec = resolveUnitWeightSpec(product);
     const intakeInBaseUnit = convertQtyByUnitWithUnitWeight(intakeQty, intakeUnit, base.unit, unitWeightSpec);
-    if (!(intakeInBaseUnit >= 0) || !(Number(base.qty) > 0)) return null;
+    if (intakeInBaseUnit == null || !(intakeInBaseUnit >= 0) || !(Number(base.qty) > 0)) return null;
     return (intakeInBaseUnit / Number(base.qty)) * effectivePrice;
   }
 function computeConsumptionEntryCost(product, amount, unit) {
     const cost = calculateProductConsumedCost(product, amount, unit);
-    if (!(Number.isFinite(Number(cost)) && Number(cost) >= 0)) {
+    if (cost == null || !(Number.isFinite(Number(cost)) && Number(cost) >= 0)) {
       return { computedCost: null, costSource: null, pricingSnapshot: buildPricingSnapshot(product) || null };
     }
     const costSource = getEffectiveProductPriceSource(product) || "snapshot";
@@ -218,7 +237,7 @@ function buildConsumptionEntryFromEditor({ product, amount, unit, meal }) {
       pricingSnapshot: cost.pricingSnapshot,
       priceSource: getEffectiveProductPriceSource(product) || null,
       costSource: cost.costSource,
-      computedCost: Number.isFinite(Number(cost.computedCost)) ? Number(cost.computedCost) : null,
+      computedCost: cost.computedCost != null && Number.isFinite(Number(cost.computedCost)) ? Number(cost.computedCost) : null,
       macrosSnapshot,
       servingsCount: 1,
       sideEffects: {
@@ -269,8 +288,8 @@ return {productEntry:buildConsumptionEntryFromEditor,productEffects:buildProduct
 function recipeEntry(recipe,servings,meal,{id,now,computedCost,sideEffects}){
  const base=recipe.nutritionPerServing||Object.fromEntries(Object.entries(recipe.nutritionTotals||{}).map(([k,v])=>[k,v/(Number(recipe.servings)||1)]));
  const entry={entryId:id,type:'recipe',mealSlot:meal,refId:recipe.id,nameSnapshot:recipe.title,servings,servingsCount:1,macrosSnapshot:knownMacros(base,servings),computedCost,sideEffects,recipeSnapshot:structuredClone(recipe),ingredientsSnapshot:Array.isArray(recipe.ingredients)?structuredClone(recipe.ingredients):[],expanded:false,createdAt:now};
- entry.missingMacros=Object.entries(entry.macrosSnapshot).filter(([,v])=>v===null).map(([k])=>k);return entry;
+ entry.missingMacros=Object.entries(entry.macrosSnapshot).filter(([k,v])=>v===null&&!trackedKeys.includes(k)).map(([k])=>k);return entry;
 }
 function habitDeltas(entry,direction=1){return (entry?.sideEffects?.habits?.length?entry.sideEffects.habits:entry?.habitSync?.habitId?[{habitId:entry.habitSync.habitId,amount:entry.habitSync.amount}]:[]).map(h=>({habitId:h.habitId,delta:direction*Math.round(Number(h.amount||0)*Number(entry.servingsCount||1))})).filter(h=>h.habitId&&h.delta);}
-return {context,normalizeUnit,convertAmountWithProduct,calcProductMacros,knownMacros,preserveEntryMacros,recipeEntry,habitDeltas};
+return {context,normalizeUnit,convertAmountWithProduct,calcProductMacros,knownMacros,preserveEntryMacros,recipeEntry,habitDeltas,trackedKeys,trackedNutrients,dailyNutrientLimits,trackedSummary,updateMacroTargets};
 });

@@ -1,4 +1,4 @@
-importScripts("./scripts/shared/config/release.js?v=2026-12-02-nutrition1");
+importScripts("./scripts/shared/config/release.js?v=2026-12-02-nutrition2");
 
 const BOOKSHELL_RELEASE = self.__BOOKSHELL_RELEASE__ || {};
 const APP_VERSION = String(BOOKSHELL_RELEASE.version || "dev");

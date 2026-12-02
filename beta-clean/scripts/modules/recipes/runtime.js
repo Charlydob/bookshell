@@ -6814,7 +6814,7 @@ $recipeImportBtn?.addEventListener("click", () => {
 
     const tracked=globalThis.BookshellNutrition.trackedSummary(mealOrder.flatMap(m=>log.meals[m].entries||[]),macroTargets);
     const fmtTracked=n=>Number(n.toFixed(2)).toLocaleString("es-ES");
-    const trackedCards=[["caffeineMg","Cafeína","mg"],["sugarsG","Azúcares totales","g"],["freeSugarsG","Azúcares libres (5% kcal)","g"]].map(([key,label,unit])=>{const v=tracked[key],limit=v.limit,excess=limit!==null&&v.known>limit;return `<div class="macro-stat ${excess?"is-excess":""}"><div class="macro-stat-title">${label}</div><div class="macro-stat-value">${v.missing&&v.known===0?"—":fmtTracked(v.known)+" "+unit}${limit===null?"":" / "+fmtTracked(limit)+" "+unit}</div>${limit===null?"":`<div class="macro-progress"><span style="width:${Math.min(100,v.known/limit*100)}%"></span></div>`}<div class="hint">${v.missing?`${v.missing} registros sin dato; total parcial`:limit===null?"Sin límite de azúcar total":excess?`${fmtTracked(v.excess)} ${unit} de exceso`:`Margen ${fmtTracked(v.remaining)} ${unit}`}</div></div>`;}).join("");
+    const trackedCards=[["caffeineMg","Cafeína","mg","caffeine"],["sugarsG","Azúcar total","g","sugars"],["freeSugarsG","Azúcar libre","g","free-sugars"]].map(([key,label,unit,style])=>{const v=tracked[key],limit=v.limit,excess=limit!==null&&v.known>limit;const value=v.missing&&v.known===0?"—":(v.missing?"≥":"")+fmtTracked(v.known)+" "+unit;return `<div class="macro-stat macro-stat-tracked macro-stat-${style} ${excess?"is-excess":""}"><div class="macro-tracked-label">${label}</div><div class="macro-stat-value macro-tracked-value"><strong>${value}</strong>${limit===null?"":`<span>/ ${fmtTracked(limit)} ${unit}</span>`}</div>${limit===null?"":`<div class="macro-progress"><span style="width:${Math.min(100,v.known/limit*100)}%"></span></div>`}<div class="macro-tracked-caption">${v.missing?`Sin dato: ${v.missing}`:limit===null?"Incluye azúcar libre":excess?`${fmtTracked(v.excess)} ${unit} de exceso`:`Quedan ${fmtTracked(v.remaining)} ${unit}`}</div></div>`;}).join("");
     $macroSummaryGrid.innerHTML = `
       <div class="macro-summary-group macro-summary-group-kcal">
         ${kcalItems.map(buildStatHtml).join("")}
@@ -6822,7 +6822,7 @@ $recipeImportBtn?.addEventListener("click", () => {
       <div class="macro-summary-group macro-summary-group-macros">
         ${macroItems.map(buildStatHtml).join("")}
       </div>
-      <div class="macro-summary-group macro-summary-group-macros">${trackedCards}</div>
+      <div class="macro-summary-group macro-summary-group-tracked">${trackedCards}</div>
       <div class="macro-summary-group macro-summary-group-cost">
         <div class="macro-stat macro-stat-cost">
           <div class="macro-stat-title">Gasto comida (estimado)</div>
@@ -6876,7 +6876,7 @@ $recipeImportBtn?.addEventListener("click", () => {
       <button class="macro-entry-open" data-macro-open="${meal}:${idx}" data-macro-entry-id="${entryId}" type="button" aria-label="Abrir ficha de ${escapeHtml(entry.nameSnapshot)}">
       <div class="contenido-comida-lista">
       <strong id="nombre-alimento-lista">${entry.emoji ? `<span class="macro-entry-emoji">${entry.emoji}</span>` : ""} ${escapeHtml(entry.nameSnapshot)}</strong>
-      <div class="hint" id="cantidad-comida">${quantityLabel}${entry.missingMacros?.length ? " · Nutrientes incompletos" : ""}</div>
+      <div class="hint" id="cantidad-comida">${quantityLabel}</div>
       <div class="hint macro-recipe-inline-kpis">C ${roundMacro(entryMacros.carbs)} · P ${roundMacro(entryMacros.protein)} · G ${roundMacro(entryMacros.fat)}${globalThis.BookshellNutrition.trackedKeys.map((k,i)=>entryMacros[k]===null?"":` · ${["Cafeína","Azúcar","Libre"][i]} ${roundMacro(entryMacros[k])}${i===0?"mg":"g"}`).join("")} · ${entryCost.cost == null ? "Coste n/d" : formatCurrency(entryCost.cost)}</div>
       </div>
       </button>

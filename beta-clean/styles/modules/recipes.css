@@ -5108,3 +5108,14 @@ div#macros-inputs.macro-manual-macro-grid{
 /* #endregion MANTENER */
 
 
+
+.macro-summary-group-tracked{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;width:min(100%,380px);justify-self:center;align-items:stretch;}
+.macro-stat-tracked{min-width:0;display:flex;flex-direction:column;gap:4px;padding:8px 6px;}
+.macro-stat-caffeine{--macro-accent:#d8b28d;}
+.macro-stat-sugars{--macro-accent:#b8a5f0;}
+.macro-stat-free-sugars{--macro-accent:#f4a568;}
+.macro-tracked-label{display:block;text-align:center;font-size:11px;line-height:1.2;font-weight:800;color:var(--macro-accent);white-space:normal;}
+.macro-tracked-value{flex-wrap:wrap;gap:3px;font-size:11px;line-height:1.25;}
+.macro-tracked-value strong{font-size:13px;color:var(--macro-accent);}
+.macro-tracked-value span{white-space:nowrap;}
+.macro-tracked-caption{font-size:10px;line-height:1.2;text-align:center;color:var(--txt-soft);margin-top:auto;}

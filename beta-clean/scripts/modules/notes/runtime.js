@@ -39,6 +39,7 @@ import {
   upsertTagDefinition,
   upsertReminderCategory,
   updateFolder,
+  updateFolderDefaultNoteKind,
   updateNote,
   updateReminder,
 } from "./persist/notes-datasource.js";
@@ -7233,7 +7234,8 @@ function openNoteImagePicker(mode = "gallery") {
   input.click();
 }
 
-function closeNoteModal() {
+function closeNoteModal({ afterSave = false } = {}) {
+  if (noteSaveInFlight && !afterSave) return;
   clearNotePhotoObjectUrl();
   clearNoteAttachmentDrafts();
   clearNoteTagImageDrafts();
@@ -7245,6 +7247,7 @@ function closeNoteModal() {
   if (noteForm) {
     delete noteForm.dataset.duplicateOverride;
     delete noteForm.dataset.duplicateSignature;
+    delete noteForm.dataset.pendingNewNoteId;
   }
   noteLinkDraftReferences = [];
   notePhotoRemove = false;
@@ -8238,8 +8241,7 @@ function bindNoteModalEvents() {
     const newAttachmentDrafts = noteAttachmentDrafts.filter((draft) => !draft?.remove && draft?.file instanceof File);
     const keptAttachmentDrafts = noteAttachmentDrafts.filter((draft) => !draft?.remove && !(draft?.file instanceof File));
     const hasTagImageChanges = Array.from(noteTagImageDrafts.values()).some((draft) => draft?.file instanceof File || draft?.remove);
-    let uploadedImagePath = "";
-    const uploadedAttachmentPaths = [];
+
 
     errorField.textContent = "";
     hideNoteDuplicateWarning();
@@ -8267,7 +8269,8 @@ function bindNoteModalEvents() {
       errorField.textContent = "Introduce una URL para la nota tipo link.";
       return;
     }
-    noteId = noteId || createNoteId(state.rootPath);
+    noteId = noteId || noteForm.dataset.pendingNewNoteId || createNoteId(state.rootPath);
+    if (!id) noteForm.dataset.pendingNewNoteId = noteId;
 
     const rawLocationLat = Number.isFinite(locationLat) && locationLat ? locationLat : Number(locationCoords?.lat || 0);
     const rawLocationLng = Number.isFinite(locationLng) && locationLng ? locationLng : Number(locationCoords?.lng || 0);
@@ -8389,17 +8392,11 @@ function bindNoteModalEvents() {
     }
 
     try {
-      if (notePhotoRemove && (current?.imageUrl || current?.imagePath)) {
-        setNotePhotoStatus("Quitando foto…");
-        try {
-          await deleteNoteImageAsset(state.uid, noteId, current?.imagePath, current?.imageUrl);
-        } catch (error) {
-          console.warn("[notes] no se pudo borrar el archivo remoto de la nota", error);
-        }
+      const removeOldImage = Boolean(notePhotoRemove && (current?.imageUrl || current?.imagePath));
+      if (removeOldImage) {
         payload.imageUrl = "";
         payload.imagePath = "";
         payload.imageUpdatedAt = 0;
-        setNotePhotoStatus("Foto quitada.");
       }
 
       if (selectedFile) {
@@ -8407,7 +8404,6 @@ function bindNoteModalEvents() {
         const optimizedFile = await downscaleNoteImageFile(selectedFile);
         setNotePhotoStatus("Subiendo foto…");
         const upload = await uploadNoteImageAsset(state.uid, noteId, optimizedFile);
-        uploadedImagePath = upload.path;
         payload.imageUrl = upload.url;
         payload.imagePath = upload.path;
         payload.imageUpdatedAt = Date.now();
@@ -8418,7 +8414,6 @@ function bindNoteModalEvents() {
         setNoteAttachmentsStatus(`Subiendo ${draft.name || "imagen"}...`);
         const optimizedFile = await downscaleNoteImageFile(draft.file);
         const upload = await uploadNoteAttachmentImageAsset(state.uid, noteId, draft.id, optimizedFile);
-        uploadedAttachmentPaths.push({ id: draft.id, path: upload.path, url: upload.url });
         payload.attachments.images.push({
           id: draft.id,
           url: upload.url,
@@ -8427,21 +8422,6 @@ function bindNoteModalEvents() {
           createdAt: Number(draft.createdAt || Date.now()),
         });
       }
-
-      if (removedAttachmentDrafts.length) {
-        setNoteAttachmentsStatus("Quitando adjuntos...", "warning");
-        for (const draft of removedAttachmentDrafts) {
-          try {
-            await deleteNoteAttachmentImageAsset(state.uid, noteId, draft.id, draft.storagePath, draft.url);
-          } catch (error) {
-            console.warn("[notes] no se pudo borrar un adjunto de la nota", error);
-          }
-        }
-      }
-
-      if (newAttachmentDrafts.length) setNoteAttachmentsStatus("Adjuntos guardados.");
-
-      await persistNoteTagDefinitions(tags);
 
       if (id) {
         await updateNote(state.rootPath, id, {
@@ -8452,15 +8432,24 @@ function bindNoteModalEvents() {
       } else {
         await createNote(state.rootPath, payload, noteId);
       }
+      // Never remove an asset that the previous version still references.
+      const followups = removedAttachmentDrafts.map((draft) => () =>
+        deleteNoteAttachmentImageAsset(state.uid, noteId, draft.id, draft.storagePath, draft.url));
+      if (removeOldImage) followups.push(() => deleteNoteImageAsset(state.uid, noteId, current.imagePath, current.imageUrl));
+      followups.push(() => persistNoteTagDefinitions(tags));
       const selectedFolder = state.folders.find((row) => row.id === folderId);
       if (selectedFolder && selectedFolder.defaultNoteKind !== noteKind) {
-        await updateFolder(state.rootPath, folderId, { ...selectedFolder, defaultNoteKind: noteKind });
+        followups.push(() => updateFolderDefaultNoteKind(state.rootPath, folderId, noteKind));
       }
-      if (noteKind === "persona") await syncPersonBirthdayReminder(noteId, payload, current);
-      else if (current?.person?.birthday) await syncPersonBirthdayReminder(noteId, { ...payload, person: { ...payload.person, birthday: "" } }, current);
+      if (noteKind === "persona") followups.push(() => syncPersonBirthdayReminder(noteId, payload, current));
+      else if (current?.person?.birthday) followups.push(() => syncPersonBirthdayReminder(noteId, { ...payload, person: { ...payload.person, birthday: "" } }, current));
+      for (const followup of followups) {
+        try { await followup(); }
+        catch (error) { console.warn("[notes] nota guardada, falló un ajuste asociado", error); }
+      }
 
       const folder = state.folders.find((row) => row.id === folderId);
-      closeNoteModal();
+      closeNoteModal({ afterSave:true });
       if (folderId) {
         const canOpenFolder = !folder?.isPrivate || requireUnlockedFolder(folder) || state.selectedFolderId === folderId;
         setCurrentFolder(canOpenFolder ? folderId : "");
@@ -8473,18 +8462,8 @@ function bindNoteModalEvents() {
         : "No se ha podido guardar la nota.";
       if (selectedFile) setNotePhotoStatus("Ha fallado la subida de la foto.", "error");
       if (newAttachmentDrafts.length) setNoteAttachmentsStatus("Ha fallado la subida de algun adjunto.", "error");
-      if (!id && uploadedImagePath) {
-        try {
-          await deleteNoteImageAsset(state.uid, noteId, uploadedImagePath, payload.imageUrl);
-        } catch (_) {}
-      }
-      if (!id && uploadedAttachmentPaths.length) {
-        for (const uploaded of uploadedAttachmentPaths) {
-          try {
-            await deleteNoteAttachmentImageAsset(state.uid, noteId, uploaded.id, uploaded.path, uploaded.url);
-          } catch (_) {}
-        }
-      }
+      // A network failure can arrive after commit. Do not delete newly uploaded
+      // assets: a saved note may already point to them.
     } finally {
       noteSaveInFlight = false;
       if (submitButton) {

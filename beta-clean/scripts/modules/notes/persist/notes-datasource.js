@@ -183,6 +183,11 @@ export async function updateFolder(rootPath, folderId, payload = {}) {
   });
 }
 
+export async function updateFolderDefaultNoteKind(rootPath, folderId, defaultNoteKind) {
+  const target = ref(db, `${rootPath}/folders/${folderId}`);
+  return runTransaction(target, (folder) => folder ? { ...folder, defaultNoteKind } : undefined);
+}
+
 export async function deleteFolder(rootPath, folderId, folders = [], notes = []) {
   const safeFolderId = String(folderId || "").trim();
   if (!safeFolderId) return;

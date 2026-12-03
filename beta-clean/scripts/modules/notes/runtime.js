@@ -7260,6 +7260,8 @@ function closeNoteModal({ afterSave = false } = {}) {
 }
 
 function openNoteModal(note = null, options = {}) {
+  const form = $id("notes-note-form");
+  if (form) form.dataset.openedNoteVersion = String(Number(note?.updatedAt || 0));
   const folderId = String(note?.folderId || options.folderId || state.selectedFolderId || "").trim();
   const person = getNotePersonFields(note);
   const allowFolderSelection = Boolean(options.allowFolderSelection)
@@ -7915,7 +7917,7 @@ function bindFolderModalEvents() {
           ...current,
           ...payload,
           createdAt: current?.createdAt || payload.createdAt,
-        });
+        }, { expectedUpdatedAt:openedNoteVersion });
       } else {
         await createFolder(state.rootPath, payload);
       }
@@ -8191,6 +8193,7 @@ function bindNoteModalEvents() {
     if (noteSaveInFlight) return;
 
     const noteForm = $id("notes-note-form");
+    const openedNoteVersion = Number(noteForm?.dataset.openedNoteVersion || 0);
     const id = String($id("notes-note-id").value || "").trim();
     const folderId = String(
       $id("notes-note-folder-select")?.value
@@ -8457,7 +8460,8 @@ function bindNoteModalEvents() {
       renderShell();
     } catch (error) {
       console.warn("[notes] no se pudo guardar la nota", error);
-      errorField.textContent = (selectedFile || newAttachmentDrafts.length || hasTagImageChanges)
+      errorField.textContent = error.code === "NOTE_CHANGED" ? "La nota cambió o se eliminó en otro dispositivo. Copia tu texto antes de volver a abrirla."
+        : (selectedFile || newAttachmentDrafts.length || hasTagImageChanges)
         ? "No se ha podido subir alguna imagen o guardar la nota."
         : "No se ha podido guardar la nota.";
       if (selectedFile) setNotePhotoStatus("Ha fallado la subida de la foto.", "error");

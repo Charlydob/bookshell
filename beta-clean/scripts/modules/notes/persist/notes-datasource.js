@@ -223,15 +223,24 @@ export async function createNote(rootPath, payload = {}, noteId = "") {
   return safeNoteId;
 }
 
-export async function updateNote(rootPath, noteId, payload = {}) {
+export async function updateNote(rootPath, noteId, payload = {}, { expectedUpdatedAt } = {}) {
   const safeNoteId = String(noteId || "").trim();
   if (!safeNoteId) return;
-  await update(ref(db), {
-    [`${rootPath}/notes/${safeNoteId}`]: mapNoteToDb({
-      ...payload,
-      updatedAt: Date.now(),
-    }),
-  });
+  const path = `${rootPath}/notes/${safeNoteId}`;
+  const next = mapNoteToDb({ ...payload, updatedAt:Date.now() });
+  if (expectedUpdatedAt !== undefined) {
+    const result = await runTransaction(ref(db, path), (stored) =>
+      stored && Number(stored.updatedAt || 0) === expectedUpdatedAt
+        ? { ...stored, ...next }
+        : undefined);
+    if (!result.committed) {
+      const error = new Error("La nota cambió en otro dispositivo o ya no existe.");
+      error.code = "NOTE_CHANGED";
+      throw error;
+    }
+    return;
+  }
+  await update(ref(db), { [path]:next });
 }
 
 export async function deleteNote(rootPath, noteId) {

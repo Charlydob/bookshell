@@ -862,31 +862,23 @@ const $recipeImportStatus = document.getElementById("recipe-import-status");
     return Array.from(byId.values()).filter((recipe) => recipe?.id);
   }
 
-  function persistRecipe(id, data) {
-    if (!id || !data) return;
-    const root = recipesItemsPath();
-    const legacyPath = recipesLegacyRecipePath(id);
-    const normalized = normalizeRecipeFields(data);
-    try {
-      if (root) set(ref(db, `${root}/${id}`), normalized);
-      if (legacyPath) set(ref(db, legacyPath), normalized);
-    } catch (err) {
-      console.warn("No se pudo sincronizar receta", err);
-    }
-    cacheRecipes();
+  async function writeRecipeCopies(id, data) {
+    const root = recipesRootPath();
+    if (!root || !id || RECIPES_ROOT_RESERVED_KEYS.has(id)) throw new Error("receta-sin-ruta");
+    const value = data == null ? null : normalizeRecipeFields(data);
+    await update(ref(db, root), { [`${RECIPES_ITEMS_NODE_KEY}/${id}`]:value, [id]:value });
   }
 
-  function removeRecipeRemote(id) {
-    if (!id) return;
-    const root = recipesItemsPath();
-    const legacyPath = recipesLegacyRecipePath(id);
-    try {
-      if (root) remove(ref(db, `${root}/${id}`));
-      if (legacyPath) remove(ref(db, legacyPath));
-    } catch (err) {
-      console.warn("No se pudo borrar receta remota", err);
-    }
+  async function persistRecipe(id, data) {
+    if (!id || !data) return;
     cacheRecipes();
+    try {
+      await writeRecipeCopies(id, data);
+    } catch (error) {
+      console.warn("No se pudo sincronizar receta", error);
+      const status = document.getElementById("recipes-library-feedback");
+      if (status) status.textContent = "El cambio está en este dispositivo, pero no se pudo sincronizar.";
+    }
   }
 
   function listenRemoteRecipes() {
@@ -3774,12 +3766,14 @@ if ($recipeImportStatus) $recipeImportStatus.textContent = "";
   function closeRecipeModal(options = {}) {
     const { restoreFocus = true } = options;
     clearRecipePhotoObjectUrl();
+    if ($recipeForm?.dataset.saving === "true" && !options.afterSave) return;
     if ($modalBackdrop) $modalBackdrop.classList.add("hidden");
     syncRecipeModalLayerState();
     if (restoreFocus) {
       restoreRecipeFocus(recipeModalFocusReturnTarget);
     }
     recipeModalFocusReturnTarget = null;
+    if ($recipeForm) delete $recipeForm.dataset.pendingRecipeId;
   }
 
   function updateRecipe(id, patch) {
@@ -3800,9 +3794,10 @@ if ($recipeImportStatus) $recipeImportStatus.textContent = "";
 
   async function upsertRecipeFromForm(evt) {
     evt.preventDefault();
+    if ($recipeForm?.dataset.saving === "true") return;
     const $submitBtn = $recipeForm?.querySelector?.("button[type='submit']");
     const prevSubmitText = $submitBtn ? $submitBtn.textContent : "";
-    const id = $recipeId.value || generateId();
+    const id = $recipeId.value || $recipeForm.dataset.pendingRecipeId || generateId();
     const existing = findRecipeById(id);
     const cookedDates = [...(existing?.cookedDates || [])];
     const countryInfo = normalizeRecipeCountry($recipeCountry?.value);
@@ -3841,6 +3836,8 @@ if ($recipeImportStatus) $recipeImportStatus.textContent = "";
     const file = $recipeImageFile?.files?.[0] || null;
     const previousUrl = existing?.imageURL || null;
 
+    $recipeForm.dataset.pendingRecipeId = id;
+    $recipeForm.dataset.saving = "true";
     if ($submitBtn) {
       $submitBtn.disabled = true;
       $submitBtn.textContent = file ? "Subiendo foto…" : "Guardando…";
@@ -3859,26 +3856,27 @@ if ($recipeImportStatus) $recipeImportStatus.textContent = "";
       }
 
       payload.imageURL = nextUrl;
+      let normalized = normalizeRecipeFields(payload);
+      normalized = normalizeRecipeFields(recalculateRecipeDerivedData(normalized));
+      const next = existing ? { ...existing, ...normalized } : normalized;
+      await writeRecipeCopies(id, next);
+      recipes = findRecipeById(id)
+        ? recipes.map((row) => recipeIdsMatch(row.id, id) ? next : row)
+        : [next, ...recipes];
+      cacheRecipes();
+      delete $recipeForm.dataset.pendingRecipeId;
+      closeRecipeModal({ afterSave:true });
+      refreshUI();
+    } catch (error) {
+      console.warn("[recipes] receta no guardada", error);
+      setRecipePhotoStatus("No se guardó la receta. Tus cambios siguen aquí; inténtalo de nuevo.");
     } finally {
+      delete $recipeForm.dataset.saving;
       if ($submitBtn) {
         $submitBtn.disabled = false;
         $submitBtn.textContent = prevSubmitText || "Guardar";
       }
     }
-
-    let normalizedPayload = normalizeRecipeFields(payload);
-    normalizedPayload = normalizeRecipeFields(recalculateRecipeDerivedData(normalizedPayload));
-
-    let nextRecipe = normalizedPayload;
-    if (existing) {
-      recipes = recipes.map((r) => (recipeIdsMatch(r?.id, id) ? { ...r, ...normalizedPayload } : r));
-      nextRecipe = findRecipeById(id) || normalizedPayload;
-    } else {
-      recipes = [{ ...normalizedPayload }, ...recipes];
-    }
-    persistRecipe(id, nextRecipe);
-    closeRecipeModal();
-    refreshUI();
   }
 
   function refreshUI() {
@@ -4606,16 +4604,28 @@ function toggleChecklistItem(recipeId, itemId, value, type) {
   }
 }
 
-  function deleteRecipe(id) {
+  const deletingRecipeIds = new Set();
+  async function deleteRecipe(id) {
     const recipe = findRecipeById(id);
-    if (!recipe) return;
-    const confirmed = window.confirm(`¿Eliminar la receta \"${recipe.title}\"?`);
-    if (!confirmed) return;
-    recipes = recipes.filter((r) => !recipeIdsMatch(r?.id, id));
-    removeRecipeRemote(id);
-    closeRecipeModal();
-    closeRecipeDetail();
-    refreshUI();
+    if (!recipe || deletingRecipeIds.has(id) || $recipeForm?.dataset.saving === "true") return;
+    if (!window.confirm(`¿Eliminar la receta "${recipe.title}"?`)) return;
+    deletingRecipeIds.add(id);
+    try {
+      await writeRecipeCopies(id, null);
+      recipes = recipes.filter((r) => !recipeIdsMatch(r?.id, id));
+      cacheRecipes();
+      closeRecipeModal();
+      closeRecipeDetail();
+      refreshUI();
+    } catch (error) {
+      console.warn("[recipes] receta no eliminada", error);
+      const message = "No se pudo eliminar la receta. Inténtalo de nuevo.";
+      setRecipePhotoStatus(message);
+      const status = document.getElementById("recipes-library-feedback");
+      if (status) status.textContent = message;
+    } finally {
+      deletingRecipeIds.delete(id);
+    }
   }
 
   // Eventos

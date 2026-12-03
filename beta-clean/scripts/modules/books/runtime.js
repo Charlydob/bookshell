@@ -2875,8 +2875,7 @@ function buildReadingSpine(id) {
     const newVal = parseInt(raw, 10);
     if (Number.isNaN(newVal)) return;
     const safe = total > 0 ? Math.max(0, Math.min(total, newVal)) : Math.max(0, newVal);
-    input.value = "";
-    updateBookProgress(id, safe);
+    void submitBookPage(input, id, safe);
   };
 
   input.addEventListener("click", (e) => e.stopPropagation());
@@ -3327,8 +3326,7 @@ if (inlineInput) {
     if (Number.isNaN(newVal)) return;
 
     const safe = Math.max(0, Math.min(total, newVal));
-    inlineInput.value = "";
-    updateBookProgress(id, safe);
+    void submitBookPage(inlineInput, id, safe);
   };
 
   inlineInput.addEventListener("keydown", (e) => {
@@ -3426,10 +3424,11 @@ if (inlineInput) {
 
       const inputEl = pageInput.querySelector("input");
       inputEl.addEventListener("change", () => {
-        const newVal = parseInt(inputEl.value, 10) || 0;
-        const safe = Math.max(0, Math.min(total, newVal));
+        const newVal = Number.parseInt(inputEl.value, 10);
+        if (!Number.isFinite(newVal)) return;
+        const safe = Math.max(0, total ? Math.min(total, newVal) : newVal);
         inputEl.value = safe;
-        updateBookProgress(id, safe);
+        void submitBookPage(inputEl, id, safe, { clear:false });
       });
 
       actions.appendChild(pageInput);
@@ -3549,62 +3548,63 @@ async function updateBookFavorite(bookId, favorite) {
   }
 }
 
-async function addBookProgressDeltaToLog(bookId, diff) {
-  if (!READING_LOG_PATH || !bookId || diff === 0) return;
-  const day = todayKey();
-  const logRef = ref(db, `${READING_LOG_PATH}/${day}/${bookId}`);
-  await runTransaction(logRef, (current) => {
-    const prev = Number(current) || 0;
-    const next = Math.max(0, prev + diff);
-    return next === 0 ? null : next;
-  });
-}
+const pendingBookProgress = new Set();
 
 async function updateBookProgress(bookId, newPage) {
-  let diff = 0;
-
+  if (!BOOKS_PATH || !READING_LOG_PATH || !bookId || pendingBookProgress.has(bookId)) return false;
+  pendingBookProgress.add(bookId);
+  const rootPath = BOOKS_PATH.slice(0, BOOKS_PATH.lastIndexOf("/"));
+  const day = todayKey();
+  const now = Date.now();
   try {
-    const bookRef = ref(db, `${BOOKS_PATH}/${bookId}`);
-    const res = await runTransaction(bookRef, (book) => {
-      if (!book) return; // aborta si no existe
-
-      const total = Number(book.pages) || 0;
-      const oldPage = Math.max(0, Math.min(total, Number(book.currentPage) || 0));
-      const safeNew = Math.max(0, Math.min(total, Number(newPage) || 0));
-      diff = safeNew - oldPage;
-
-      const updates = {
-        ...book,
-        currentPage: safeNew,
-        updatedAt: Date.now()
-      };
-
-      // Auto-finish / auto-unfinish (para que el calendario/contadores se corrijan al editar)
+    const result = await runTransaction(ref(db, rootPath), (root) => {
+      const book = root?.books?.[bookId];
+      if (!book || !Number.isFinite(Number(newPage))) return undefined;
+      const total = Math.max(0, Number(book.pages) || 0);
+      const clamp = (n) => Math.max(0, total ? Math.min(total, n) : n);
+      const oldPage = clamp(Number(book.currentPage) || 0);
+      const safeNew = clamp(Math.trunc(Number(newPage)));
+      const diff = safeNew - oldPage;
+      const updated = { ...book, currentPage:safeNew, updatedAt:now };
       const shouldFinish = total > 0 && safeNew >= total;
-      const wasFinished =
-        book.status === "finished" || (total > 0 && (Number(book.currentPage) || 0) >= total);
-      updates.finishedPast = shouldFinish ? false : !!book.finishedPast;
-
-      if (shouldFinish && (!wasFinished || !book.finishedOn)) {
-        updates.status = "finished";
-        updates.finishedAt = Date.now();
-        updates.finishedOn = book.finishedOn || todayKey();
-      } else if (!shouldFinish && wasFinished) {
-        // Si bajamos por debajo del total, quitamos "terminado"
-        updates.status = "reading";
-        updates.finishedAt = null;
-        updates.finishedOn = null;
+      const wasFinished = book.status === "finished" || (total > 0 && oldPage >= total);
+      if (shouldFinish) {
+        Object.assign(updated,{ status:"finished", finishedPast:false,
+          finishedAt:book.finishedAt || now, finishedOn:book.finishedOn || day });
+      } else if (wasFinished) {
+        Object.assign(updated,{ status:"reading", finishedAt:null, finishedOn:null, finishedPast:false });
       }
-
-      return updates;
+      const next = { ...root, books:{ ...root.books, [bookId]:updated } };
+      if (diff) {
+        const log = { ...root.readingLog?.[day] };
+        const pages = Math.max(0,(Number(log[bookId]) || 0) + diff);
+        if (pages) log[bookId] = pages;
+        else delete log[bookId];
+        next.readingLog = { ...root.readingLog, [day]:log };
+      }
+      return next;
     });
+    if (!result?.committed) throw new Error("Libro no disponible");
+    return true;
+  } catch (error) {
+    console.warn("[books] progreso no guardado", error);
+    return false;
+  } finally {
+    pendingBookProgress.delete(bookId);
+  }
+}
 
-    // Registramos páginas leídas del día como DELTA editable (si corriges, se corrige)
-    if (res?.committed && diff !== 0) {
-      await addBookProgressDeltaToLog(bookId, diff);
-    }
-  } catch (err) {
-    console.error("Error actualizando progreso", err);
+async function submitBookPage(input, id, page, { clear = true } = {}) {
+  if (input.disabled || pendingBookProgress.has(id)) return;
+  input.disabled = true;
+  const feedback = document.getElementById("books-reading-feedback");
+  if (feedback) feedback.textContent = "";
+  try {
+    const saved = await updateBookProgress(id, page);
+    if (saved && clear) input.value = "";
+    if (!saved && feedback) feedback.textContent = "No se guardó la página. Puedes volver a intentarlo.";
+  } finally {
+    input.disabled = false;
   }
 }
 
@@ -3631,8 +3631,14 @@ async function startPlannedBook(bookId) {
 async function markBookFinished(bookId) {
   const book = books[bookId];
   if (!book) return;
+  if (Number(book.pages) > 0) {
+    if (pendingBookProgress.has(bookId)) return;
+    const saved = await updateBookProgress(bookId, Number(book.pages));
+    const feedback = document.getElementById("books-reading-feedback");
+    if (feedback) feedback.textContent = saved ? "" : "No se pudo terminar el libro. Vuelve a intentarlo.";
+    return;
+  }
   try {
-    
 await update(ref(db, `${BOOKS_PATH}/${bookId}`), {
   status: "finished",
   currentPage: book.pages || book.currentPage || 0,

@@ -21,7 +21,8 @@ import {
   onValue,
   get,
   set,
-  remove
+  remove,
+  runValueTransaction
 } from "../../shared/data/index.js";
 
 const recipesRuntimeApi = {
@@ -358,6 +359,9 @@ if ($viewRecipes) {
   const $macroDateNext = document.getElementById("macro-date-next");
   const $macroSummaryGrid = document.getElementById("macro-summary-grid");
   const $macroMeals = document.getElementById("macro-meals");
+  const $macroWater = document.getElementById("macro-water");
+  let waterSaving = false;
+  let waterStatus = "";
   const $macroComparisonPanel = document.getElementById("macro-products-comparison-panel");
   const $macroComparisonProductSelect = document.getElementById("macro-comparison-product-select");
   const $macroComparisonSelectedTags = document.getElementById("macro-comparison-selected-tags");
@@ -5088,7 +5092,7 @@ $recipeImportBtn?.addEventListener("click", () => {
           })),
         };
       });
-      normalized[date] = { meals };
+      normalized[date] = { meals, ...(log?.waterMl != null ? { waterMl: normalizeWaterMl(log.waterMl) } : {}) };
     });
     return normalized;
   }
@@ -5446,6 +5450,11 @@ $recipeImportBtn?.addEventListener("click", () => {
 
   function recalcAllRecipesNutrition() {
     recipes = recipes.map((r) => normalizeRecipeFields(recalculateRecipeDerivedData(r)));
+  }
+
+  function normalizeWaterMl(value) {
+    const n = Number(value);
+    return Number.isFinite(n) && n >= 0 ? Math.round(n) : 0;
   }
 
   function getDailyLog(date = selectedMacroDate) {
@@ -6736,9 +6745,77 @@ $recipeImportBtn?.addEventListener("click", () => {
     syncRecipesRemoteLifecycle();
   }
 
+  function renderWaterCard() {
+    if (!$macroWater) return;
+    const editing = $macroWater.querySelector("input[name=waterTotal]");
+    const draft = !waterSaving && editing && $macroWater.dataset.date === selectedMacroDate && editing === document.activeElement ? editing.value : null;
+    if (draft !== null) return;
+    $macroWater.dataset.date = selectedMacroDate;
+    const goal = 2000;
+    const consumed = normalizeWaterMl(getDailyLog(selectedMacroDate).waterMl);
+    const percent = Math.min(100, consumed / goal * 100);
+    const format = n => (n / 1000).toLocaleString("es-ES", { maximumFractionDigits: 3 });
+    $macroWater.innerHTML = `<article class="macro-meal-card macro-water-card">
+      <div class="macro-water-heading"><h4>Agua</h4><strong>${format(consumed)} / 2 L</strong></div>
+      <div class="macro-progress" role="progressbar" aria-label="Objetivo diario de agua" aria-valuemin="0" aria-valuemax="2000" aria-valuenow="${Math.min(goal,consumed)}" aria-valuetext="${consumed} de 2000 ml"><span style="width:${percent}%"></span></div>
+      <div class="macro-water-caption">${consumed >= goal ? "Objetivo alcanzado" : `Quedan ${goal-consumed} ml`}</div>
+      <div class="macro-water-buttons"><button type="button" class="btn ghost btn-compact" data-water-add="250" ${waterSaving ? "disabled" : ""}>+250 ml</button><button type="button" class="btn ghost btn-compact" data-water-add="500" ${waterSaving ? "disabled" : ""}>+500 ml</button></div>
+      <form class="macro-water-form"><label>Editar total (ml)<input name="waterTotal" type="number" min="0" max="20000" step="1" inputmode="numeric" required value="${consumed}" ${waterSaving ? "disabled" : ""}></label><button class="btn ghost btn-compact" type="submit" ${waterSaving ? "disabled" : ""}>Guardar</button></form>
+      <div class="macro-water-status" role="status">${waterStatus}</div>
+    </article>`;
+  }
+
+  async function saveWater(date, value, { increment = false } = {}) {
+    if (waterSaving) return;
+    const root = nutritionRootPath();
+    if (!root || !Number.isInteger(value) || value < 0 || value > 20000) {
+      waterStatus = "Introduce un total válido entre 0 y 20.000 ml.";
+      renderWaterCard();
+      return;
+    }
+    waterSaving = true;
+    waterStatus = "Guardando…";
+    renderWaterCard();
+    try {
+      const waterRef = ref(db, `${root}/dailyLogsByDate/${date}/waterMl`);
+      if (increment) {
+        const result = await runValueTransaction(waterRef, before => {
+          const next = normalizeWaterMl(before) + value;
+          return next <= 20000 ? next : undefined;
+        });
+        if (!result.committed) throw new Error("Invalid water total");
+        value = normalizeWaterMl(result.snapshot.val());
+      } else {
+        await set(waterRef, value);
+      }
+      getDailyLog(date).waterMl = value;
+      cacheNutrition();
+      waterStatus = "";
+    } catch (error) {
+      console.warn("No se pudo guardar el agua", error);
+      waterStatus = "No se pudo guardar. Actualiza la vista y vuelve a intentarlo.";
+    } finally {
+      waterSaving = false;
+      renderWaterCard();
+    }
+  }
+
+  $macroWater?.addEventListener("click", e => {
+    const button = e.target.closest("[data-water-add]");
+    if (!button || waterSaving) return;
+    const date = selectedMacroDate;
+    void saveWater(date, Number(button.dataset.waterAdd), { increment: true });
+  });
+  $macroWater?.addEventListener("submit", e => {
+    e.preventDefault();
+    const input = e.target.elements.waterTotal;
+    if (input && input.reportValidity()) void saveWater(selectedMacroDate, Number(input.value));
+  });
+
   function renderMacrosView() {
     if (!$recipesPanelMacros || !$macroSummaryGrid || !$macroMeals) return;
     const log = getDailyLog(selectedMacroDate);
+    renderWaterCard();
     if (macroSelectionState.meal) {
       const mealEntries = log?.meals?.[macroSelectionState.meal]?.entries || [];
       const validIds = new Set(mealEntries.map((entry) => ensureMacroEntryId(entry)));

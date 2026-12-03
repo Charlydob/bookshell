@@ -12,7 +12,7 @@ test('Gym mueve una sesión en una sola escritura y conserva la cola si falla la
     localStorage:{getItem:()=>pending,setItem:(_, value)=>{pending=value;}}, ref:(_, path)=>path, GYM_OUTBOX_KEY:'test',
     set:async (...args)=>{calls.push(args);if(rejectWrite)throw Error('offline');}, remove: async()=>{},
     update:async (...args)=>calls.push(args), persistGymCache(){} });
-  vm.runInContext(source.slice(source.indexOf('  function getGymOutbox()'),source.indexOf('  function persistGymScreen')),context);
+  vm.runInContext('let gymDrainPromise = null, gymVolatileOutbox = null;\n' + source.slice(source.indexOf('  function getGymOutbox()'),source.indexOf('  function persistGymScreen')),context);
   await context.writeGymSet('mine/gym/first',{a:1});
   const session = {id:'x',date:'2026-12-02',name:'A'};
   await context.persistGymDateMove('cardio','2026-12-01',session);
@@ -26,4 +26,8 @@ test('Gym mueve una sesión en una sola escritura y conserva la cola si falla la
   assert.equal(calls.at(-1)[1]['2026-12-01/x'],null);
   assert.equal(calls.at(-1)[1]['2026-12-02/x'].name,'A');
   assert.equal(JSON.parse(pending)[0].path,'other/gym/x');
+});
+
+test('la cola está inicializada antes de que el módulo pueda sincronizar', () => {
+  assert.ok(source.indexOf('let gymDrainPromise = null') < source.indexOf('  init();'));
 });

@@ -215,6 +215,8 @@ const basePath = firebasePaths.gymRoot(userKey);
   let workoutTypeStatsCache = {};
   let workoutTypeStatsDirty = true;
 
+  let gymDrainPromise = null;
+  let gymVolatileOutbox = null;
   init();
 
   function init() {
@@ -973,9 +975,10 @@ function bindEvents() {
   }
 
   function getGymOutbox() {
-    const raw = localStorage.getItem(GYM_OUTBOX_KEY);
-    if (!raw) return [];
+    if (gymVolatileOutbox) return gymVolatileOutbox.slice();
     try {
+      const raw = localStorage.getItem(GYM_OUTBOX_KEY);
+      if (!raw) return [];
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed) ? parsed : [];
     } catch (_) {
@@ -986,7 +989,8 @@ function bindEvents() {
   function setGymOutbox(list) {
     try {
       localStorage.setItem(GYM_OUTBOX_KEY, JSON.stringify(list));
-    } catch (_) {}
+      gymVolatileOutbox = null;
+    } catch (_) { gymVolatileOutbox = list.slice(); }
   }
 
   function enqueueGymOutbox(entry) {
@@ -1006,8 +1010,6 @@ function bindEvents() {
   function writeGymRemove(path) {
     return queueGymWrite("remove", path);
   }
-
-  let gymDrainPromise = null;
 
   function queueGymWrite(op, path, payload) {
     if (!path) return Promise.resolve();

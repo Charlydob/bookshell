@@ -1,8 +1,8 @@
 (function publishBookshellRelease(root) {
   const release = Object.freeze({
-    version: "2026-12-02-nutrition2",
-    build: "nutrition2",
-    releasedAt: "2026-12-02",
+    version: "2026-12-03-finance-modal1",
+    build: "finance-modal1",
+    releasedAt: "2026-12-03",
     cachePrefix: "bookshell-",
   });
 

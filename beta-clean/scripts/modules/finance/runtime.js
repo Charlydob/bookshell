@@ -17775,9 +17775,8 @@ function buildMergedFinanceSnapshotRoot() {
   return mergeFinanceRoots(financeRootsCache.newRoot, financeRootsCache.legacyRoot);
 }
 
-function buildRecomputedFinanceAccountEntriesUpdates(accountIds = [], fromDay = '') {
+function buildRecomputedFinanceAccountEntriesUpdates(accountIds = [], fromDay = '', root = buildMergedFinanceSnapshotRoot()) {
   const uniqueAccountIds = [...new Set((Array.isArray(accountIds) ? accountIds : [accountIds]).map((value) => String(value || '').trim()).filter(Boolean))];
-  const root = buildMergedFinanceSnapshotRoot();
   const updatesMap = {};
   uniqueAccountIds.forEach((accountId) => {
     Object.assign(updatesMap, buildFinanceAccountEntriesUpdates(root, accountId, fromDay));
@@ -21715,9 +21714,24 @@ if (event.target.matches('[data-fixed-expense-form]')) {
         ...(type !== 'transfer' ? { [`${state.financePath}/catalog/categories/${category}`]: buildCategoryCatalogPayload(category, { lastUsedAt: writeTs, updatedAt: writeTs }) } : {}),
         ...(recurringPayload && effectiveRecurringId ? { [`${state.financePath}/recurring/${effectiveRecurringId}`]: recurringPayload } : {})
       };
+      const touched = new Set([payload.accountId, payload.fromAccountId, payload.toAccountId, prev?.accountId, prev?.fromAccountId, prev?.toAccountId].filter(Boolean));
+      const recomputeStart = [dateISO, prev?.date, isoToDay(prev?.dateISO || '')].filter(Boolean).sort()[0] || dateISO;
       setMovementFormBusy(formEl, true);
       try {
+        // Project the new/edited movement before writing: API listeners are asynchronous.
+        // Persist the transaction and its account entries in the same atomic update.
+        const projectedRoot = clonePlain(buildMergedFinanceSnapshotRoot()) || {};
+        projectedRoot.transactions = { ...(projectedRoot.transactions || projectedRoot.balance?.transactions || projectedRoot.balance?.tx2 || {}), [saveId]: payload };
+        for (const id of touched) {
+          if (!projectedRoot.accounts?.[id]) throw new Error('Missing account for movement projection');
+        }
+        const accountUpdates = buildRecomputedFinanceAccountEntriesUpdates([...touched], recomputeStart, projectedRoot);
+        if (!Object.keys(accountUpdates).length) throw new Error('Missing account entries for movement projection');
+        Object.assign(rootUpdates, accountUpdates);
         await update(ref(db), rootUpdates);
+        applyFinanceAbsoluteUpdatesToCaches(rootUpdates);
+        syncLocalAccountsFromRoot(buildMergedFinanceSnapshotRoot());
+        clearFinanceDerivedCaches();
       } catch (error) {
         log('firebase error on movement save', error);
         toast('No se pudo guardar el movimiento');
@@ -21778,14 +21792,6 @@ if (event.target.matches('[data-fixed-expense-form]')) {
         } catch (error) {
           log('no se pudo sincronizar el catálogo de comida tras guardar el movimiento', error);
         }
-      }
-      const touched = new Set([payload.accountId, payload.fromAccountId, payload.toAccountId, prev?.accountId, prev?.fromAccountId, prev?.toAccountId].filter(Boolean));
-      const recomputeStart = [dateISO, prev?.date, isoToDay(prev?.dateISO || '')].filter(Boolean).sort()[0] || dateISO;
-      try {
-        await persistRecomputedFinanceAccountEntries(Array.from(touched), recomputeStart, 'save-transaction');
-      } catch (error) {
-        log('no se pudieron recalcular los apuntes de cuenta tras guardar el movimiento', error);
-        toast('Movimiento guardado; no se pudo recalcular cuentas');
       }
       if (isNewMovement || shouldQueueAccountGoogleSheetsHistoryForMovementChange(prev, payload)) {
         Array.from(touched).forEach((accountId) => queueAccountGoogleSheetsHistoryCreate(accountId));

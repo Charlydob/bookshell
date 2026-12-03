@@ -23,3 +23,21 @@ test('legacy copies compare original records, normalize native type aliases, and
  assert.equal(rows({transactions:{x:v}})[0].type,'expense');
  assert.throws(()=>rows({transactions:{x:v},tx:{x:{...v,amount:3}}}),/AMBIGUOUS/);
 });
+
+test('modal projects a new expense before the remote transaction listener refreshes',()=>{
+ const fs=require('node:fs'),vm=require('node:vm');
+ const runtime=fs.readFileSync(require('node:path').join(__dirname,'../scripts/modules/finance/runtime.js'),'utf8');
+ const start=runtime.indexOf('const projectedRoot = clonePlain(buildMergedFinanceSnapshotRoot())');
+ const end=runtime.indexOf('await update(ref(db), rootUpdates);',start);
+ assert.ok(start>0&&end>start);
+ const {buildEntries}=require('../scripts/shared/services/finance-business');
+ const stale={accounts:{a:{entries:{'2026-12-02':{value:331.08}},snapshots:{'2026-12-02':{value:331.08}}}},transactions:{}};
+ const payload={id:'new',type:'expense',date:'2026-12-03',accountId:'a',amount:16};
+ const rootUpdates={'transactions/new':payload};
+ const context={clonePlain:structuredClone,buildMergedFinanceSnapshotRoot:()=>stale,saveId:'new',payload,touched:new Set(['a']),recomputeStart:payload.date,rootUpdates,buildRecomputedFinanceAccountEntriesUpdates:(ids,from,root)=>Object.fromEntries(ids.flatMap(id=>Object.entries(buildEntries(root,id,from,{rows:Object.values(root.transactions),now:1,deltaAmount:r=>r.amount})).map(([p,v])=>[`accounts/${id}/${p}`,v])))};
+ vm.runInNewContext(runtime.slice(start,end),context);
+ assert.equal(rootUpdates['accounts/a/entries/2026-12-03'].value,315.08);
+ assert.equal(rootUpdates['transactions/new'].amount,16);
+ assert.deepEqual(stale.transactions,{});
+ assert.ok(!runtime.slice(end,runtime.indexOf("if (event.target.matches('[data-budget-form]'))",end)).includes("'save-transaction'"));
+});

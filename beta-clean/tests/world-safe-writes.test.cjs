@@ -44,3 +44,17 @@ test('Mundo rechaza colisiones y no pierde la ficha si falla la red', async () =
   assert.equal(collision.calls[0][1],undefined);
   assert.equal(collision.world.saved.remote.note,'original');
 });
+
+test('elegir otra ubicación en Estancias no borra sus fechas ni duración', () => {
+  const stays = readFileSync(require('node:path').join(__dirname, '../scripts/modules/world/stays.js'), 'utf8');
+  const values = new Map([['[data-world-stay-start]', {value:'2026-12-01'}],
+    ['[data-world-stay-end]', {value:'2026-12-05'}], ['[data-world-stay-total-days]', {value:'5'}],
+    ['[data-world-stay-country]', {value:'Suiza'}]]);
+  const context = vm.createContext({document:{querySelector: key => values.get(key)},flagFromCountryCode:()=>''});
+  vm.runInContext(stays.slice(stays.indexOf('function fillStayForm'),stays.indexOf('function renderSearchResults')),context);
+  context.fillStayForm({country:'España'});
+  assert.equal(values.get('[data-world-stay-country]').value,'España');
+  assert.equal(values.get('[data-world-stay-start]').value,'2026-12-01');
+  assert.equal(values.get('[data-world-stay-end]').value,'2026-12-05');
+  assert.equal(values.get('[data-world-stay-total-days]').value,'5');
+});

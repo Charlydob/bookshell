@@ -1,4 +1,4 @@
-import { db, ref, onValue, update, remove } from "../../shared/data/index.js";
+import { db, firebasePaths, ref, onValue, update, remove } from "../../shared/data/index.js";
 import { auth, getCurrentUserDataRootKey } from "../../shared/auth/index.js";
 import { trackedOnValue } from "../../shared/data/read-debug.js";
 import { renderCountryHeatmap, renderRegionHeatmap } from "./world-heatmap.js";
@@ -563,8 +563,8 @@ function renderYearSummaryPanel(summary) {
 
 async function mergeStayRecord(payload) {
   const uid = getCurrentUserDataRootKey() || auth.currentUser?.uid;
-  if (!uid || !payload?.id) return;
-  await update(ref(db, `v2/users/${uid}/world/stays`), { [payload.id]: payload });
+  if (!uid || !payload?.id) throw new Error("world-stay-no-session");
+  await update(ref(db, firebasePaths.worldStays(uid)), { [payload.id]: payload });
 }
 
 function isStayCoveringDate(stay, date) {
@@ -801,9 +801,9 @@ function fillStayForm(payload = {}) {
   setField("[data-world-stay-country]", payload.country || "");
   setField("[data-world-stay-country-code]", payload.countryCode || "");
   setField("[data-world-stay-flag]", payload.flagEmoji || flagFromCountryCode(payload.countryCode || ""));
-  setField("[data-world-stay-start]", payload.startDate || "");
-  setField("[data-world-stay-end]", payload.endDate || "");
-  setField("[data-world-stay-total-days]", payload.daysTotal || "");
+  if ("startDate" in payload) setField("[data-world-stay-start]", payload.startDate || "");
+  if ("endDate" in payload) setField("[data-world-stay-end]", payload.endDate || "");
+  if ("daysTotal" in payload) setField("[data-world-stay-total-days]", payload.daysTotal || "");
 }
 
 function renderSearchResults(items = []) { searchResults = items; const box = document.querySelector("[data-world-stay-search-results]"); if (!box) return; box.hidden = !items.length; box.innerHTML = items.map((r, idx) => `<button type="button" class="world-stay-search-item" data-world-stay-suggest="${idx}">${esc(r.display_name)}</button>`).join(""); }
@@ -811,12 +811,13 @@ async function searchPlace(query) { if (searchAbortController) searchAbortContro
 
 function openModal(stay = null) {
   const isEditing = Boolean(stay?.id);
-  activeEditStayId = stay?.id || null;
   if (document.querySelector("[data-world-stay-modal]")) return;
+  activeEditStayId = stay?.id || null;
   const modal = document.createElement("div");
   modal.setAttribute("data-world-stay-modal", "");
   modal.className = "world-stay-modal is-open";
-  modal.innerHTML = `<div class="world-stay-modal__backdrop" data-world-stay-close></div><section class="world-sheet world-stay-modal__sheet"><div class="world-sheet-header"><h3>${isEditing ? "Editar estancia" : "Añadir estancia"}</h3><button type="button" class="world-stay-close-x" data-world-stay-close aria-label="Cerrar">✕</button></div><div class="world-stay-block"><input data-world-stay-search placeholder="Buscar ciudad, país o dirección"><button type="button" class="world-optional-location-btn" data-world-use-current>Usar ubicación actual</button><div class="world-stay-search-results" data-world-stay-search-results hidden></div></div><div class="world-inline-2"><input data-world-stay-city placeholder="Ciudad"><input data-world-stay-region placeholder="Región"></div><div class="world-inline-2"><input data-world-stay-country placeholder="País"><input data-world-stay-flag placeholder="Bandera"></div><input data-world-stay-country-code hidden><div class="world-inline-2"><input type="date" data-world-stay-start><input type="date" data-world-stay-end></div><div class="world-inline-2"><input inputmode="numeric" data-world-stay-total-days placeholder="Días totales"></div><button type="button" class="world-save" data-world-stay-save>Guardar</button></section>`;
+  modal.dataset.pendingStayId = stay?.id || toId();
+  modal.innerHTML = `<div class="world-stay-modal__backdrop" data-world-stay-close></div><section class="world-sheet world-stay-modal__sheet"><div class="world-sheet-header"><h3>${isEditing ? "Editar estancia" : "Añadir estancia"}</h3><button type="button" class="world-stay-close-x" data-world-stay-close aria-label="Cerrar">✕</button></div><div class="world-stay-block"><input data-world-stay-search placeholder="Buscar ciudad, país o dirección"><button type="button" class="world-optional-location-btn" data-world-use-current>Usar ubicación actual</button><div class="world-stay-search-results" data-world-stay-search-results hidden></div></div><div class="world-inline-2"><input data-world-stay-city placeholder="Ciudad"><input data-world-stay-region placeholder="Región"></div><div class="world-inline-2"><input data-world-stay-country placeholder="País"><input data-world-stay-flag placeholder="Bandera"></div><input data-world-stay-country-code hidden><div class="world-inline-2"><input type="date" data-world-stay-start><input type="date" data-world-stay-end></div><div class="world-inline-2"><input inputmode="numeric" data-world-stay-total-days placeholder="Días totales"></div><p class="hint" role="alert" data-world-stay-save-error></p><button type="button" class="world-save" data-world-stay-save>Guardar</button></section>`;
   document.body.appendChild(modal);
   fillStayForm(stay || {});
 }
@@ -963,8 +964,9 @@ export function initWorldStays({ root }) {
     globalStayModalHandlerBound = true;
     document.addEventListener("click", async (e) => {
       const btn = e.target.closest("button,[data-world-stay-close]");
-      if (!btn) return;
-      if (btn.dataset.worldStayClose !== undefined) return closeModal();
+      const modal = btn?.closest("[data-world-stay-modal]");
+      if (!modal) return;
+      if (btn.dataset.worldStayClose !== undefined) { if (!modal.dataset.saving) closeModal(); return; }
       if (btn.dataset.worldStaySuggest !== undefined) {
         const selected = searchResults[Number(btn.dataset.worldStaySuggest)];
         if (!selected) return;
@@ -982,10 +984,30 @@ export function initWorldStays({ root }) {
         const manualDays = String(document.querySelector("[data-world-stay-total-days]")?.value || "").trim();
         const prev = activeEditStayId ? stays.find((s) => s.id === activeEditStayId) : null;
         const now = Date.now();
-        const payload = normalizeStay({ id:activeEditStayId || toId(), city, region:String(document.querySelector("[data-world-stay-region]")?.value || "").trim(), country, countryCode, flagEmoji:String(document.querySelector("[data-world-stay-flag]")?.value || "").trim() || flagFromCountryCode(countryCode), startDate, endDate, daysTotal:manualDays, source:prev?.source || "manual", autoTracking:Boolean(prev?.autoTracking), createdAt:prev?.createdAt || now, updatedAt:now });
-        if (!payload.country || !payload.daysTotal) return;
-        await mergeStayRecord(payload);
-        closeModal();
+        const feedback = modal.querySelector("[data-world-stay-save-error]");
+        if (modal.dataset.saving) return;
+        feedback.textContent = "";
+        if (!country) { feedback.textContent = "Introduce el país."; return; }
+        if ((endDate && !startDate) || (startDate && endDate && endDate < startDate)) {
+          feedback.textContent = "Revisa el intervalo de fechas."; return;
+        }
+        const payload = normalizeStay({ id:modal.dataset.pendingStayId, city, region:String(document.querySelector("[data-world-stay-region]")?.value || "").trim(), country, countryCode, flagEmoji:String(document.querySelector("[data-world-stay-flag]")?.value || "").trim() || flagFromCountryCode(countryCode), startDate, endDate, daysTotal:manualDays, source:prev?.source || "manual", autoTracking:Boolean(prev?.autoTracking), createdAt:prev?.createdAt || now, updatedAt:now });
+        if (!payload.daysTotal) {
+          feedback.textContent = "Introduce las fechas o el total de días.";
+          return;
+        }
+        modal.dataset.saving = "true";
+        btn.disabled = true;
+        try {
+          await mergeStayRecord(payload);
+          closeModal();
+        } catch (error) {
+          console.warn("[world:stays:save]", error);
+          feedback.textContent = "No se guardó la estancia. Tus cambios siguen aquí.";
+        } finally {
+          delete modal.dataset.saving;
+          btn.disabled = false;
+        }
       }
       if (btn.dataset.worldUseCurrent !== undefined) {
         try {

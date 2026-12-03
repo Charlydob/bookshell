@@ -11979,8 +11979,8 @@ async function maybeRolloverSnapshot() {
 function renderFinanceNav() {
   const nav = document.getElementById('finance-topnav');
   if (!nav) return;
-  const items = [['home', '🪙'], ['balance', '⚖️'], ['goals', '🎯'], ['calendar', '📅'], ['products', '🛒']];
-  nav.innerHTML = `<div class="financeInnerNav" aria-label="Secciones de finanzas">${items.map(([id, label]) => `<button type="button" class="finance-topnav__btn ${state.activeView === id ? 'is-active' : ''}" data-finance-view="${id}" aria-pressed="${state.activeView === id ? 'true' : 'false'}">${label}</button>`).join('')}</div>`;
+  const items = [['home', '🪙', 'Inicio'], ['balance', '⚖️', 'Balance'], ['goals', '🎯', 'Objetivos'], ['calendar', '📅', 'Calendario'], ['products', '🛒', 'Productos']];
+  nav.innerHTML = `<div class="financeInnerNav" aria-label="Secciones de finanzas">${items.map(([id, emoji, label]) => `<button type="button" class="finance-topnav__btn ${state.activeView === id ? 'is-active' : ''}" data-finance-view="${id}" aria-pressed="${state.activeView === id ? 'true' : 'false'}"><span aria-hidden="true">${emoji}</span><span class="finance-topnav__label">${label}</span></button>`).join('')}</div>`;
 }
 
 function renderFinanceHomePanelToggle(activeView = 'hero') {
@@ -21589,7 +21589,8 @@ if (event.target.matches('[data-fixed-expense-form]')) {
       const recurringStart = toIsoDay(String(form.get('recurringStart') || dateISO)) || dateISO;
       const recurringEndRaw = toIsoDay(String(form.get('recurringEnd') || ''));
       const recurringMonthKey = dateISO.slice(0, 7);
-      let prev = txId ? balanceTxList().find((row) => row.id === txId) : null;
+      const attemptId = txId || saveMeta.pendingTxId;
+      let prev = attemptId ? balanceTxList().find((row) => row.id === attemptId) : null;
       if (!prev && txId && state.editingMovementDraft && String(state.editingMovementDraft.id || '') === txId) {
         prev = state.editingMovementDraft;
       }

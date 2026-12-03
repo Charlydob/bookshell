@@ -130,7 +130,7 @@ export async function renderCountryHeatmap(host, entries = [], options = {}) {
     return;
   }
 
-  const echartsLib = await ensureEcharts();
+  const echartsLib = await ensureEcharts().catch(() => null);
   if (!echartsLib) {
     if (typeof host.__geoCleanup === "function") {
       host.__geoCleanup();
@@ -416,7 +416,7 @@ export async function renderCountryHeatmap(host, entries = [], options = {}) {
 export async function renderRegionHeatmap(host, countryCode, entries = [], options = {}) {
   if (!host) return false;
   const code = String(countryCode || "").trim().toUpperCase();
-  const echartsLib = await ensureEcharts();
+  const echartsLib = await ensureEcharts().catch(() => null);
   const geo = echartsLib ? await loadRegionalGeoJson(code) : null;
   if (!echartsLib || !geo?.features?.length) {
     if (typeof host.__geoCleanup === "function") {

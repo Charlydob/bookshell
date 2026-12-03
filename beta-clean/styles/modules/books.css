@@ -2238,3 +2238,5 @@ width: 100%;
 /* VISTA SELECTORES Y BARRA BUSQUEDA */
 
 /*  #endregion CONSERVAR */
+
+.book-reading-feedback:empty { display: none; }

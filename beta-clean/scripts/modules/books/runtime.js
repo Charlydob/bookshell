@@ -2645,7 +2645,7 @@ async function renderBooksGeo(ids) {
     const {
       renderCountryHeatmap,
     } = await loadWorldHeatmapModule();
-    renderCountryHeatmap($booksWorldMap, mapData, {
+    await renderCountryHeatmap($booksWorldMap, mapData, {
       emptyLabel: "Añade el país de tus libros",
       onCountryClick: (country) => selectBooksCountry(country, { scrollIntoView: true, toggle: false })
     });

@@ -18,9 +18,35 @@ const entries=()=>projects().flatMap(p=>p.entries.map(e=>({...e,projectId:p.id,p
 const empty=text=>`<div class="pr-empty">${text}</div>`;
 async function api(path,method='GET',data){const r=await fetch(API+path,{method,credentials:'include',headers:data?{'Content-Type':'application/json'}:{},body:data?JSON.stringify(data):undefined,cache:'no-store'});let b;try{b=await r.json();}catch{throw new Error('No se pudo contactar con Bookshell');}if(!r.ok)throw new Error(b.error||'No se pudo guardar');return b;}
 function notice(message){let e=document.querySelector('#projects-message');if(!e)return;e.textContent=message;e.className='pr-error';e.hidden=false;}
-async function refresh(){if(S.pendingTasks.size)return;try{const b=await api('/projects');S.projects=b.projects;S.ready=true;if(S.tab==='today')S.todayAgenda=(await api('/projects/notifications/agenda')).agenda;if(S.selected&&!current())S.selected=null;render();}catch(e){if(S.ready)notice(e.message);}}
+let refreshVersion = 0;
+let visibilityVersion = 0;
+async function refresh(){
+  if(S.pendingTasks.size)return;
+  const version=++refreshVersion;
+  const stillCurrent=()=>version===refreshVersion&&!S.pendingTasks.size;
+  try{
+    const b=await api('/projects');
+    if(!stillCurrent())return;
+    S.projects=b.projects;
+    S.ready=true;
+    if(S.selected&&!current())S.selected=null;
+    render();
+    if(S.tab==='today'){
+      const {agenda}=await api('/projects/notifications/agenda');
+      if(!stillCurrent()||S.tab!=='today')return;
+      S.todayAgenda=agenda;
+      render();
+    }
+  }catch(error){
+    if(!stillCurrent())return;
+    if(S.ready){notice(error.message);return;}
+    const root=document.getElementById('projects-app');
+    root.innerHTML='<div class="pr-empty" role="status">No se pudieron cargar tus proyectos.<br><button type="button" class="pr-button">Reintentar</button></div>';
+    root.querySelector('button').addEventListener('click',()=>void refresh(),{once:true});
+  }
+}
 function progress(p){return `<div class="pr-progress" role="progressbar" aria-label="Tareas completadas" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p.stats.taskProgress}"><span style="width:${p.stats.taskProgress}%"></span></div><div class="pr-card-meta"><span>${p.stats.done} / ${p.stats.total} tareas</span><span>${p.stats.taskProgress}%</span></div>`;}
-function taskRow(t){return `<div class="pr-task ${t.status==='done'?'done':''}"><input type="checkbox" aria-label="Completar ${esc(t.title)}" data-toggle="${t.id}" data-project="${t.projectId}" ${t.status==='done'?'checked':''} ${S.pendingTasks.has(t.id)?'disabled':''}><div class="pr-task-content"><button class="pr-link" data-edit="${t.id}" data-project="${t.projectId}">${esc(t.title)}</button><small>${t.dueAt?date(t.dueAt):'Sin fecha'} · ${t.priority==='urgent'?'Urgente':priority[t.priority]} ${t.scheduleType==='estimated'&&t.dueAt?'· Estimada':''}${t.blockedBy?.length?' · '+t.blockedBy.length+' bloqueo(s)':''}${t.parentId?' · Subtarea':''}${t.reminders?.some(r=>r.enabled&&r.status==='pending')?' · 🔔 '+t.reminders.filter(r=>r.enabled&&r.status==='pending').length+' aviso(s)':''}</small></div></div>`;}
+function taskRow(t){return `<div class="pr-task ${t.status==='done'?'done':''}"><input type="checkbox" aria-label="Completar ${esc(t.title)}" data-toggle="${t.id}" data-project="${t.projectId}" ${t.status==='done'?'checked':''} ${S.pendingTasks.size?'disabled':''}><div class="pr-task-content"><button class="pr-link" data-edit="${t.id}" data-project="${t.projectId}">${esc(t.title)}</button><small>${t.dueAt?date(t.dueAt):'Sin fecha'} · ${t.priority==='urgent'?'Urgente':priority[t.priority]} ${t.scheduleType==='estimated'&&t.dueAt?'· Estimada':''}${t.blockedBy?.length?' · '+t.blockedBy.length+' bloqueo(s)':''}${t.parentId?' · Subtarea':''}${t.reminders?.some(r=>r.enabled&&r.status==='pending')?' · 🔔 '+t.reminders.filter(r=>r.enabled&&r.status==='pending').length+' aviso(s)':''}</small></div></div>`;}
 function stats(){const es=entries(),ts=es.filter(e=>e.kind==='task'),done=ts.filter(t=>t.status==='done').length;const blocked=ts.filter(t=>t.status!=='done'&&t.blockedBy.length).length;const values=[[projects().length,'Proyectos activos','◈'],[ts.filter(t=>t.status!=='done').length,'Tareas pendientes','☑'],[blocked,'Bloqueos detectados','↳'],[ts.length?Math.round(done/ts.length*100)+'%':'0%','Tareas completadas','↗']];return `<div class="pr-stats">${values.map(([v,k,i])=>`<div class="pr-stat"><span class="pr-stat-mark">${i}</span><span>${k}</span><strong>${v}</strong><span>${k==='Tareas completadas'?`${done} de ${ts.length} tareas`:'Datos sincronizados'}</span></div>`).join('')}</div>`;}
 function chart(){const ts=entries().filter(e=>e.kind==='task');const counts=['done','doing','todo'].map(s=>ts.filter(t=>t.status===s).length);const colors=['#a4e8b0','#6d9fbd','#304837'];let offset=0;return `<div class="pr-chart-wrap"><svg class="pr-donut" viewBox="0 0 120 120" role="img" aria-label="Distribución: ${counts[0]} completadas, ${counts[1]} en curso, ${counts[2]} pendientes"><circle cx="60" cy="60" r="46" fill="none" stroke="#263a2d" stroke-width="13"/>${counts.map((n,i)=>{const len=ts.length?n/ts.length*289:0;const s=`<circle cx="60" cy="60" r="46" fill="none" stroke="${colors[i]}" stroke-width="13" stroke-dasharray="${len} ${289-len}" stroke-dashoffset="${-offset}" transform="rotate(-90 60 60)"/>`;offset+=len;return s;}).join('')}<text x="60" y="60" text-anchor="middle" fill="#e1f0e5" font-size="25">${ts.length}</text><text x="60" y="77" text-anchor="middle" fill="#91a799" font-size="9">TAREAS</text></svg><div class="pr-legend">${counts.map((n,i)=>`<div><i style="background:${colors[i]}"></i>${['Completadas','En curso','Pendientes'][i]} <b>${n}</b></div>`).join('')}</div></div>`;}
 function upcoming(){return entries().filter(e=>['event','reminder','task'].includes(e.kind)&&!['done','cancelled'].includes(e.status)&&(e.dueAt||e.startAt)).sort((a,b)=>(a.dueAt||a.startAt).localeCompare(b.dueAt||b.startAt)).slice(0,5);}
@@ -102,7 +128,11 @@ async function loadHistory(){try{const ps=projects();const data=await Promise.al
 async function access(){try{const {tokens}=await api('/projects/access');const d=dialog('Conexión con ChatGPT',`<div class="pr-access"><p>Proyectos se abre directamente desde Bookshell en este navegador, en el móvil y en la aplicación instalada. No hay inicio de sesión ni enlace de activación.</p><p>Conexión MCP: <a href="https://mcp-bookshell.charlydob.com/mcp" target="_blank" rel="noopener">Bookshell Proyectos</a></p><p>Conexiones activas: ${new Set(tokens.map(t=>t.client_id)).size}</p><div class="pr-actions">${button('Generar código para ChatGPT','pair','','primary')}</div><div id="projects-pair-code"></div><p class="pr-muted">El código inicial se usa una vez. La conexión permanece activa hasta que se revoque.</p>${button('Revocar conexiones MCP','revoke','','danger')}</div>`);d.querySelector('[data-action=pair]').onclick=async()=>{try{const r=await api('/projects/access-code','POST',{});const box=d.querySelector('#projects-pair-code');box.innerHTML=`<label>Código de conexión<input readonly value="${esc(r.ticket)}" aria-label="Código de conexión"></label><p class="pr-notice">Cópialo en la pantalla de conexión de ChatGPT. Caduca en diez minutos y se usa una vez.</p>`;box.querySelector('input').select();}catch(e){formError(e);}};d.querySelector('[data-action=revoke]').onclick=async()=>{if(!confirm('¿Revocar todas las conexiones MCP?'))return;try{await api('/projects/access','DELETE',{confirmed:true});d.close();}catch(e){formError(e);}};}catch(e){notice(e.message);}}
 function library(){const ps=S.projects.filter(p=>p.template||p.status==='archived');const d=dialog('Plantillas y archivo',ps.map(p=>`<div class="pr-card"><span class="pr-pill">${p.template?'Plantilla':'Archivado'}</span><h3>${esc(p.title)}</h3>${button('Abrir','open',`data-id="${p.id}"`)}</div>`).join('')||empty('Los proyectos archivados y las plantillas aparecerán aquí.'));for(const b of d.querySelectorAll('[data-action=open]'))b.onclick=()=>{S.selected=b.dataset.id;d.close();render();};}
 async function setTask(t,pid,status){
- if(S.pendingTasks.has(t.id))return;const before=structuredClone(S.projects),p=S.projects.find(x=>x.id===pid),local=p.entries.find(x=>x.id===t.id),version=t.version;
+ if(S.pendingTasks.size)return;
+ const p=S.projects.find(x=>x.id===pid),local=p?.entries.find(x=>x.id===t.id);
+ if(!local)return;
+ const before=structuredClone(S.projects),version=local.version;
+ ++refreshVersion;
  S.pendingTasks.add(t.id);local.status=status;
  for(const r of p.entries.filter(e=>e.kind==='reminder'&&e.taskId===t.id))if(status==='done'&&r.status==='pending'){r.status='cancelled';r.suspensionReason='task_done';}
  for(const r of local.reminders||[])if(status==='done'&&r.status==='pending')r.status='cancelled';
@@ -113,6 +143,13 @@ async function loadOverviewActivity(){try{const ps=projects();const histories=aw
 function bind(){const root=document.getElementById('projects-app');root.onclick=ev=>{const day=ev.target.closest('[data-day]');if(day){dayAgenda(day.dataset.day);return;}const open=ev.target.closest('[data-open]');if(open){S.selected=open.dataset.open;render();return;}const edit=ev.target.closest('[data-edit]');if(edit){const e=findEntry(edit.dataset.edit,edit.dataset.project);entryForm(e.kind,e,edit.dataset.project);return;}const read=ev.target.closest('[data-read]');if(read){void readEntry(findEntry(read.dataset.read,read.dataset.project),read.dataset.project);return;}const b=ev.target.closest('[data-action]');if(!b)return;const a=b.dataset.action;if(a==='global'){S.selected=null;S.tab='overview';render();return;}if(a==='more'){moreMenu();return;}if(a==='focus'){S.focus=b.dataset.focus;render();return;}if(a==='tab'){S.tab=b.dataset.tab;S.search='';S.filter='all';render();if(S.tab==='today')void refresh();}if(a==='new-project')projectForm();if(a==='edit-project')projectForm(current());if(a==='new-entry')entryForm(b.dataset.kind);if(a==='edit-entry'){const e=findEntry(b.dataset.id,b.dataset.project);entryForm(e.kind,e,b.dataset.project);}if(a==='refresh')void refresh();if(a==='access')void access();if(a==='library')library();if(a==='today'){S.month=new Date();render();dayAgenda(dayKey(new Date()));}if(a==='month'){S.month=new Date(S.month.getFullYear(),S.month.getMonth()+Number(b.dataset.delta),1);render();}};
 root.querySelector('#projects-select').onchange=e=>{S.selected=e.target.value||null;render();};root.querySelector('#projects-search')?.addEventListener('input',e=>{const pos=e.target.selectionStart;S.search=e.target.value;render();const input=root.querySelector('#projects-search');input.focus();input.setSelectionRange(pos,pos);});root.querySelector('#projects-filter')?.addEventListener('change',e=>{S.filter=e.target.value;render();});for(const c of root.querySelectorAll('[data-toggle]'))c.onchange=()=>void setTask(findEntry(c.dataset.toggle,c.dataset.project),c.dataset.project,c.checked?'done':'todo');for(const card of root.querySelectorAll('[data-open]'))card.onkeydown=e=>{if(e.key==='Enter'){S.selected=card.dataset.open;render();}};for(const card of root.querySelectorAll('[data-drag]'))card.ondragstart=e=>e.dataTransfer.setData('text/plain',JSON.stringify({id:card.dataset.drag,pid:card.dataset.project}));for(const col of root.querySelectorAll('[data-drop]')){col.ondragover=e=>e.preventDefault();col.ondrop=e=>{e.preventDefault();try{const b=JSON.parse(e.dataTransfer.getData('text/plain'));const t=findEntry(b.id,b.pid);if(t)void setTask(t,b.pid,col.dataset.drop);}catch{}};}}
 export async function init(){/* Rendering is owned by onShow to avoid duplicate requests. */}
-export async function onShow(){if(new URL(location.href).searchParams.get('agenda')==='today'){S.selected=null;S.tab='today';S.focus='0';}await refresh();clearInterval(S.timer);S.timer=setInterval(()=>{if(!document.hidden&&!document.getElementById('projects-dialog')?.open&&S.ready)void refresh();},20000);}
-export function onHide(){clearInterval(S.timer);document.getElementById('projects-dialog')?.close();}
+export async function onShow(){
+ const version=++visibilityVersion;
+ if(new URL(location.href).searchParams.get('agenda')==='today'){S.selected=null;S.tab='today';S.focus='0';}
+ clearInterval(S.timer);
+ await refresh();
+ if(version!==visibilityVersion)return;
+ S.timer=setInterval(()=>{if(!document.hidden&&!document.getElementById('projects-dialog')?.open&&S.ready)void refresh();},20000);
+}
+export function onHide(){++visibilityVersion;++refreshVersion;clearInterval(S.timer);document.getElementById('projects-dialog')?.close();}
 export function destroy(){onHide();}

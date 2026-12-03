@@ -1,15 +1,16 @@
 <div class="habits-wrapper">
   <header class="habits-header">
   <div class="habits-title"></div>
+  <p id="habit-sync-feedback" class="habit-sync-feedback" role="status"></p>
   </header>
 
 <div aria-label="Vistas de hábitos" class="habits-subtabs app-tabs"  role="tablist">
-<button aria-selected="true" class="habit-subtab app-tab is-active" data-tab="today" role="tab">Hoy</button>
-<button aria-selected="false" class="habit-subtab app-tab" data-tab="schedule" role="tab">Horario</button>
-<button aria-selected="false" class="habit-subtab app-tab" data-tab="reports" role="tab">Reportes</button>
+<button aria-selected="true" class="habit-subtab app-tab is-active" id="habits-tab-today" data-tab="today" role="tab" aria-controls="habits-panel-today" tabindex="0">Hoy</button>
+<button aria-selected="false" class="habit-subtab app-tab" id="habits-tab-schedule" data-tab="schedule" role="tab" aria-controls="habits-panel-schedule" tabindex="-1">Horario</button>
+<button aria-selected="false" class="habit-subtab app-tab" id="habits-tab-reports" data-tab="reports" role="tab" aria-controls="habits-panel-reports" tabindex="-1">Reportes</button>
 </div>
 <div class="habits-views">
-<div class="habits-panel is-active" data-panel="today">
+<div class="habits-panel is-active" id="habits-panel-today" data-panel="today" role="tabpanel" aria-labelledby="habits-tab-today">
 <div class="habit-today-panel-controls" data-search-ignore="true">
   <button class="habits-history-toggle-btn habits-history-toggle-btn--panel" id="habit-today-panel-cycle" type="button">Semana visual</button>
 </div>
@@ -210,10 +211,10 @@
 <div class="habits-panel" data-panel="history">
 <div class="empty-state small">Historial integrado en Hoy.</div>
 </div>
-<div class="habits-panel" data-panel="schedule">
+<div class="habits-panel" id="habits-panel-schedule" data-panel="schedule" role="tabpanel" aria-labelledby="habits-tab-schedule" hidden>
 <div class="habit-schedule" id="habit-schedule-view"></div>
 </div>
-<div class="habits-panel" data-panel="reports">
+<div class="habits-panel" id="habits-panel-reports" data-panel="reports" role="tabpanel" aria-labelledby="habits-tab-reports" hidden>
 <div class="habit-reports">
 <div class="habit-card-head">
 <div class="habit-card-title">Exportación</div>

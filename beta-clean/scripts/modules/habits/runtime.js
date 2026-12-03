@@ -3755,7 +3755,8 @@ function persistWorkScheduleWeek(payload) {
     writeType: "update",
     dedupeKey: `work-schedule:${payload.weekStart}`,
     metadata: { weekStart: payload.weekStart },
-  }).then((result) => reportQueuedWriteError("No se pudo guardar horario semanal", result));
+  }).then((result) => reportQueuedWriteError("No se pudo guardar horario semanal", result))
+    .catch((error) => reportQueuedWriteError("No se pudo guardar horario semanal", { error }));
 }
 
 function applyWorkScheduleToWorkHabit(payload, previousWeek = null) {
@@ -5940,9 +5941,12 @@ function renderSubtabs() {
     const isActive = tab.dataset.tab === activeTab;
     tab.classList.toggle("is-active", isActive);
     tab.setAttribute("aria-selected", String(isActive));
+    tab.tabIndex = isActive ? 0 : -1;
   });
   $panels.forEach((panel) => {
-    panel.classList.toggle("is-active", panel.dataset.panel === activeTab);
+    const isActive = panel.dataset.panel === activeTab;
+    panel.classList.toggle("is-active", isActive);
+    panel.hidden = !isActive;
   });
 }
 
@@ -14807,11 +14811,29 @@ async function onHabitsExportClick() {
 }
 
 
+function nextHabitTabIndex(key, index, count) {
+  if (count < 1 || index < 0) return -1;
+  if (key === "Home") return 0;
+  if (key === "End") return count - 1;
+  if (key === "ArrowLeft") return (index + count - 1) % count;
+  if (key === "ArrowRight") return (index + 1) % count;
+  return -1;
+}
+
 function bindEvents() {
   $habitExportBtn?.addEventListener("click", onHabitsExportClick);
   $tabs.forEach((tab) => {
     tab.addEventListener("click", () => {
       goHabitSubtab(tab.dataset.tab);
+    });
+    tab.addEventListener("keydown", (event) => {
+      const list = Array.from($tabs);
+      const index = list.indexOf(tab);
+      const next = nextHabitTabIndex(event.key, index, list.length);
+      if (next < 0) return;
+      event.preventDefault();
+      goHabitSubtab(list[next].dataset.tab);
+      list[next].focus();
     });
   });
 
@@ -15561,9 +15583,20 @@ function applyQueuedHabitRemoteValue(basePath, value) {
 }
 
 function reportQueuedWriteError(message, result) {
-  if (!result?.ok) {
-    console.warn(message, result?.error);
+  const state = result?.conflict ? "conflict" : result?.queued ? "queued" : result?.ok ? "" : "failed";
+  const status = document.getElementById("habit-sync-feedback");
+  if (status && state) {
+    status.dataset.state = state;
+    status.textContent = state === "conflict"
+      ? "Hay un cambio en conflicto. Revísalo antes de sobrescribirlo."
+      : state === "queued"
+        ? "Cambio guardado en este dispositivo, pendiente de sincronizar."
+        : "No se pudo confirmar el guardado de este cambio.";
+  } else if (status?.dataset.state === "queued") {
+    delete status.dataset.state;
+    status.textContent = "";
   }
+  if (!result?.ok) console.warn(message, result?.error);
 }
 
 function persistHabitGroup(group) {
@@ -15677,7 +15710,8 @@ function setHabitTimeSec(habitId, dateKey, totalSec, options = {}) {
     writeType: "set",
     dedupeKey: `habit-session-day:${habitId}:${dateKey}`,
     metadata: { habitId, dateKey },
-  }).then((result) => reportQueuedWriteError("No se pudo guardar tiempo diario", result));
+  }).then((result) => reportQueuedWriteError("No se pudo guardar tiempo diario", result))
+    .catch((error) => reportQueuedWriteError("No se pudo guardar tiempo diario", { error }));
   if (habitId !== UNKNOWN_HABIT_ID) { try { recomputeUnknownForDate(dateKey, true); } catch (_) {} }
   invalidateDominantCache(dateKey);
   markHistoryDataChanged("setHabitTimeSec", { habitId, dateKey, totalSec: sec });
@@ -15696,7 +15730,8 @@ function persistHabitCheck(habitId, dateKey, value) {
     writeType: "set",
     dedupeKey: `habit-check:${habitId}:${dateKey}`,
     metadata: { habitId, dateKey },
-  }).then((result) => reportQueuedWriteError("No se pudo sincronizar check de hábito", result));
+  }).then((result) => reportQueuedWriteError("No se pudo sincronizar check de hábito", result))
+    .catch((error) => reportQueuedWriteError("No se pudo sincronizar check de hábito", { error }));
 }
 
 function persistHabitCount(habitId, dateKey, value) {
@@ -15712,7 +15747,8 @@ function persistHabitCount(habitId, dateKey, value) {
     writeType: "set",
     dedupeKey: `habit-count:${habitId}:${dateKey}`,
     metadata: { habitId, dateKey },
-  }).then((result) => reportQueuedWriteError("No se pudo guardar conteo en remoto", result));
+  }).then((result) => reportQueuedWriteError("No se pudo guardar conteo en remoto", result))
+    .catch((error) => reportQueuedWriteError("No se pudo guardar conteo en remoto", { error }));
 }
 
 function persistHabit(habit) {

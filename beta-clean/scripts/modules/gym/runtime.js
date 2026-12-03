@@ -1007,44 +1007,51 @@ function bindEvents() {
     return queueGymWrite("remove", path);
   }
 
+  let gymDrainPromise = null;
+
   function queueGymWrite(op, path, payload) {
     if (!path) return Promise.resolve();
-    if (!navigator.onLine) {
-      enqueueGymOutbox({ op, path, payload });
-      persistGymCache();
-      return Promise.resolve();
-    }
-    const action = op === "set"
-      ? set(ref(db, path), payload)
-      : op === "update"
-        ? update(ref(db, path), payload)
-        : remove(ref(db, path));
-    return action.catch(() => {
-      enqueueGymOutbox({ op, path, payload });
-      persistGymCache();
-    });
+    // Snapshot drafts immediately: an edit while the network is slow must
+    // not change the contents or ordering of an already queued operation.
+    enqueueGymOutbox({ op, path, payload:payload === undefined ? undefined : structuredClone(payload) });
+    persistGymCache();
+    return drainGymOutbox();
   }
 
-  async function drainGymOutbox() {
-    if (!navigator.onLine) return;
-    const outbox = getGymOutbox();
-    if (!outbox.length) return;
-    const remaining = [];
-    for (const entry of outbox) {
-      try {
-        if (entry.op === "set") {
-          await set(ref(db, entry.path), entry.payload);
-        } else if (entry.op === "update") {
-          await update(ref(db, entry.path), entry.payload);
-        } else if (entry.op === "remove") {
-          await remove(ref(db, entry.path));
+  function drainGymOutbox() {
+    if (!navigator.onLine) return Promise.resolve();
+    if (gymDrainPromise) return gymDrainPromise;
+    gymDrainPromise = Promise.resolve().then(async () => {
+      while (navigator.onLine) {
+        const outbox = getGymOutbox();
+        const index = outbox.findIndex((entry) => entry.path === basePath || entry.path?.startsWith(basePath + "/"));
+        if (index < 0) break;
+        const entry = outbox[index];
+        try {
+          const target = ref(db, entry.path);
+          if (entry.op === "set") await set(target, entry.payload);
+          else if (entry.op === "update") await update(target, entry.payload);
+          else if (entry.op === "remove") await remove(target);
+          else break;
+        } catch (error) {
+          console.warn("[gym] cambios pendientes de sincronizar", error);
+          break;
         }
-      } catch (_) {
-        remaining.push(entry);
-        break;
+        // Read again so new writes queued during the request are not lost.
+        const latest = getGymOutbox();
+        if (JSON.stringify(latest[index]) !== JSON.stringify(entry)) break;
+        latest.splice(index, 1);
+        setGymOutbox(latest);
       }
-    }
-    setGymOutbox(remaining);
+    }).finally(() => { gymDrainPromise = null; });
+    return gymDrainPromise;
+  }
+
+  function persistGymDateMove(collection, oldDate, record) {
+    return writeGymUpdate(`${basePath}/${collection}`, {
+      [`${record.date}/${record.id}`]: record,
+      [`${oldDate}/${record.id}`]: null,
+    });
   }
 
   function persistGymScreen(name) {
@@ -2687,13 +2694,12 @@ function bindEvents() {
 
   function moveCardioDate(newDate) {
     if (!cardioDraft) return;
-    const oldPath = `${basePath}/cardio/${cardioDraft.date}/${cardioDraft.id}`;
+    if (!newDate || newDate === cardioDraft.date) return;
+    const oldDate = cardioDraft.date;
     removeCardioLocal(cardioDraft.date, cardioDraft.id);
     cardioDraft.date = newDate;
     upsertCardioLocal(cardioDraft);
-    const newPath = `${basePath}/cardio/${newDate}/${cardioDraft.id}`;
-    writeGymSet(newPath, cardioDraft);
-    writeGymRemove(oldPath);
+    persistGymDateMove("cardio", oldDate, cardioDraft);
     persistGymCache();
   }
 
@@ -3930,13 +3936,12 @@ function bindEvents() {
   function moveWorkoutDate(newDate) {
     const workout = ensureWorkoutDraft();
     if (!workout) return;
-    const oldPath = `${basePath}/workouts/${workout.date}/${workout.id}`;
+    if (!newDate || newDate === workout.date) return;
+    const oldDate = workout.date;
     removeWorkoutLocal(workout.date, workout.id);
     workout.date = newDate;
     upsertWorkoutLocal(workout);
-    const newPath = `${basePath}/workouts/${newDate}/${workout.id}`;
-    writeGymSet(newPath, workout);
-    writeGymRemove(oldPath);
+    persistGymDateMove("workouts", oldDate, workout);
     persistGymCache();
   }
 

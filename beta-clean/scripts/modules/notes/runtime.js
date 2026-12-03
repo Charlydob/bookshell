@@ -7917,7 +7917,7 @@ function bindFolderModalEvents() {
           ...current,
           ...payload,
           createdAt: current?.createdAt || payload.createdAt,
-        }, { expectedUpdatedAt:openedNoteVersion });
+        });
       } else {
         await createFolder(state.rootPath, payload);
       }
@@ -8431,7 +8431,7 @@ function bindNoteModalEvents() {
           ...current,
           ...payload,
           createdAt: current?.createdAt || payload.createdAt,
-        });
+        }, { expectedUpdatedAt:openedNoteVersion });
       } else {
         await createNote(state.rootPath, payload, noteId);
       }

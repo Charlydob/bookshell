@@ -9,6 +9,7 @@ test('Notas confirma el registro antes de borrar adjuntos o modificar la carpeta
   for (const effect of ['deleteNoteAttachmentImageAsset(', 'deleteNoteImageAsset(', 'updateFolderDefaultNoteKind(']) {
     assert.ok(form.indexOf(effect) > create && create > edit && edit > 0);
   }
+  assert.match(form,/expectedUpdatedAt:openedNoteVersion/);
   assert.match(form,/noteForm\.dataset\.pendingNewNoteId/);
   assert.match(form,/closeNoteModal\(\{ afterSave:true \}\)/);
 });

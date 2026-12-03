@@ -913,11 +913,10 @@ await test("Guardados queda visible en la estructura canonica y la UI convierte 
   const viewSource = readFileSync(new URL("../views/world.html", import.meta.url), "utf8");
   assert.match(pathsSource, /worldSaved/);
   assert.match(viewSource, /world-saved-list/);
-  assert.match(worldSource, /state\.saved=Object\.values\(data\)/);
+  assert.match(worldSource, /state\.saved=Object\.entries\(data\)/);
   assert.match(worldSource, /function convertSaved/);
-  assert.match(worldSource, /state\.saved\.splice\(idx, 1\)/);
-  assert.match(worldSource, /state\.places\.push\(converted\)/);
-  assert.match(worldSource, /state\.geography\.push\(converted\)/);
+  // Conversion semantics are exercised with a simulated backend in world-safe-writes.test.cjs.
+  assert.match(worldSource, /runTransaction\(ref\(db, firebasePaths\.worldRoot/);
 });
 
 await test("rechazar token invalido usa Authorization Bearer", () => {

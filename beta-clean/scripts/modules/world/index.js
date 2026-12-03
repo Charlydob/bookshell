@@ -1,4 +1,4 @@
-import { db, firebasePaths, ref, onValue, set, remove } from "../../shared/data/index.js";
+import { db, firebasePaths, ref, onValue, set, remove, runTransaction } from "../../shared/data/index.js";
 import { auth, getCurrentUserDataRootKey } from "../../shared/auth/index.js";
 import { createLeafletMap, DEFAULT_MAP_CENTER_SPAIN, destroyLeafletMap, ensureLeaflet, invalidateLeafletMap } from "../../shared/vendors/leaflet.js";
 import { trackedOnValue } from "../../shared/data/read-debug.js";
@@ -165,7 +165,7 @@ function syncLocalCategoryEmojiPreview(scope = "add") {
   if (hint) hint.textContent = association ? `Emoji vinculado a ${association.category}` : "Nueva categoría: asigna un emoji una sola vez.";
   return { category, emoji:emoji || "📍", association };
 }
-const normalize = (r = {}, kind = "geography") => ({ id:r.id || id(), kind, name:String(r.name || r.placeName || "").trim(), label:String(r.label || r.displayName || r.name || "").trim(), displayName:String(r.displayName || r.label || r.name || "").trim(), country:String(r.country || "").trim(), countryCode:String(r.countryCode || r.country_code || "").trim().toUpperCase(), city:String(r.city || "").trim(), region:String(r.region || r.subdivision || "").trim(), postalCode:String(r.postalCode || "").trim(), address:String(r.address || "").trim(), category:String(r.category || r.type || "").trim(), emoji:String(kind === "places" ? (String(r.category || r.type || "").trim() ? getLocalCategoryEmoji(r.category || r.type || "") : (r.emoji || "📍")) : (r.emoji || "📍")).trim(), note:String(r.note || "").trim(), productName:String(r.productName || "").trim(), price:Number.isFinite(Number(r.price)) ? Number(r.price) : null, currency:String(r.currency || "EUR").trim().toUpperCase(), rating:Number.isFinite(Number(r.rating)) ? Number(r.rating) : null, lat:Number(r.lat), lon:Number(r.lon ?? r.lng), lng:Number(r.lng ?? r.lon), googleMapsDirectionsUrl:String(r.googleMapsDirectionsUrl || r.googleMapsUrl || "").trim(), createdAt:Number(r.createdAt || Date.now()), updatedAt:Date.now() });
+const normalize = (r = {}, kind = "geography") => ({ id:r.id || id(), kind, name:String(r.name || r.placeName || "").trim(), label:String(r.label || r.displayName || r.name || "").trim(), displayName:String(r.displayName || r.label || r.name || "").trim(), country:String(r.country || "").trim(), countryCode:String(r.countryCode || r.country_code || "").trim().toUpperCase(), city:String(r.city || "").trim(), region:String(r.region || r.subdivision || "").trim(), postalCode:String(r.postalCode || "").trim(), address:String(r.address || "").trim(), category:String(r.category || r.type || "").trim(), emoji:String(kind === "places" ? (String(r.category || r.type || "").trim() ? getLocalCategoryEmoji(r.category || r.type || "") : (r.emoji || "📍")) : (r.emoji || "📍")).trim(), note:String(r.note || "").trim(), productName:String(r.productName || "").trim(), price:Number.isFinite(Number(r.price)) ? Number(r.price) : null, currency:String(r.currency || "EUR").trim().toUpperCase(), rating:Number.isFinite(Number(r.rating)) ? Number(r.rating) : null, lat:Number(r.lat), lon:Number(r.lon ?? r.lng), lng:Number(r.lng ?? r.lon), googleMapsDirectionsUrl:String(r.googleMapsDirectionsUrl || r.googleMapsUrl || "").trim(), createdAt:Number(r.createdAt || Date.now()), updatedAt:Number(r.updatedAt || 0) });
 const toTitleCase = (s = "") => {
   const lower = String(s || "").trim().toLocaleLowerCase("es");
   return lower.replace(/(^|[\s\-_/()"'«»“”.,;:!?¿¡])(\p{L})/gu, (_, sep, letter) => `${sep}${letter.toLocaleUpperCase("es")}`);
@@ -625,7 +625,41 @@ function renderLocals(){ const rows=state.places; const mode = $id("world-locals
 function renderStats(){ $id("world-countries").textContent = String(new Set([...state.geography, ...state.places, ...state.saved].map((x)=>x.countryCode).filter(Boolean)).size); $id("world-geo-count").textContent = String(state.geography.length); $id("world-rated-locals").textContent = String(state.places.length); }
 function renderAll(){ renderStats(); renderWorldMapCategoryFilter(); renderMap(); renderGeoList(); renderSaved(); renderLocals(); renderReusableLocalSelectors(); renderWorldStays(); }
 
-async function persistWorld(){ const uid=getCurrentUserDataRootKey() || auth.currentUser?.uid; if(!uid) return; await set(ref(db, firebasePaths.worldGeography(uid)), Object.fromEntries(state.geography.map((r)=>[r.id,r]))); await set(ref(db, firebasePaths.worldPlaces(uid)), Object.fromEntries(state.places.map((r)=>[r.id,r]))); if (firebasePaths.worldSaved) await set(ref(db, firebasePaths.worldSaved(uid)), Object.fromEntries((state.saved || []).map((r)=>[r.id,r]))); }
+const worldCollections = { geography: "worldGeography", places: "worldPlaces", saved: "worldSaved" };
+let worldWritePending = false;
+
+function worldUserKey() {
+  const uid = getCurrentUserDataRootKey() || auth.currentUser?.uid;
+  if (!uid) throw new Error("world-session-required");
+  return uid;
+}
+
+async function changeWorldRecord(kind, id, change) {
+  const path = firebasePaths[worldCollections[kind]](worldUserKey());
+  const key = state[kind].find((row) => row.id === id)?.storageKey ?? id;
+  const result = await runTransaction(ref(db, `${path}/${key}`), change);
+  if (!result.committed) throw new Error("world-record-changed");
+}
+
+async function withWorldWrite(operation) {
+  if (worldWritePending) return;
+  worldWritePending = true;
+  const controls = ["world-geo-save", "world-place-save", "world-place-edit-save"].map($id).filter(Boolean);
+  const previous = controls.map((button) => button.disabled);
+  controls.forEach((button) => { button.disabled = true; });
+  try {
+    await operation();
+  } catch (error) {
+    console.warn("[world:write]", error);
+    showToast(error.message === "world-record-changed"
+      ? "El registro cambió. Abre la ficha de nuevo."
+      : "No se guardó. Puedes volver a intentarlo.");
+  } finally {
+    worldWritePending = false;
+    controls.forEach((button, index) => { button.disabled = previous[index]; });
+  }
+}
+
 
 function openAddLocalModal(){
   resetWorldAddModalState();
@@ -641,7 +675,7 @@ function openAddLocalModal(){
 function openEditPlaceModal(placeId){
   const rec = state.places.find((x)=>x.id===placeId);
   if (!rec) return;
-  state.editing = { kind:"places", id:placeId };
+  state.editing = { kind:"places", id:placeId, updatedAt:rec.updatedAt };
   state.showEditLocationSearch = false;
   state.placeModalMode = "edit";
   state.placeRating = rec.rating || 0;
@@ -665,7 +699,7 @@ function openEdit(kind, idv){
   if (kind === "places") return openEditPlaceModal(idv);
   const rec = (kind === "saved" ? state.saved : state.geography).find((x)=>x.id===idv);
   if (!rec) return;
-  state.editing = { kind, id:idv };
+  state.editing = { kind, id:idv, updatedAt:rec.updatedAt };
   state.showEditLocationSearch = false;
   state.geoRating = rec.rating || 0;
   renderRatings();
@@ -673,61 +707,59 @@ function openEdit(kind, idv){
   setAddMode("geo"); setEditModeUI(); $id("world-add-toggle").checked = true;
 }
 
-async function deleteItem(kind,idv){
-  console.log("[world:delete:start]", { kind, id:idv });
-  if (!confirm("¿Eliminar este lugar?")) return;
-  try {
-    if (kind === "geography") state.geography = state.geography.filter((x)=>x.id!==idv);
-    else if (kind === "saved") state.saved = state.saved.filter((x)=>x.id!==idv);
-    else state.places = state.places.filter((x)=>x.id!==idv);
-    await persistWorld();
-    const mk = state.markers.get(idv); if (mk) mk.remove(); state.markers.delete(idv);
-    if (state.map) state.map.closePopup();
-    renderAll();
-    closeAddModal();
-    console.log("[world:delete:success]", { kind, id:idv });
+async function deleteItem(kind, idv) {
+  if (worldWritePending || !confirm("¿Eliminar este lugar?")) return;
+  return withWorldWrite(async () => {
+    await changeWorldRecord(kind, idv, (current) => current ? null : undefined);
+    state.map?.closePopup();
     showToast("Eliminado");
-  } catch (error) { console.log("[world:delete:error]", error); }
+  });
 }
 
-async function convertSaved(idv = "", targetKind = "geography"){
-  const idx = state.saved.findIndex((x)=>x.id===idv);
-  if (idx < 0) return;
-  const saved = state.saved[idx];
-  const now = Date.now();
-  const target = targetKind === "places" ? "places" : "geography";
-  const converted = target === "places"
-    ? normalize({ ...saved, kind:"places", type:saved.category || "", category:saved.category || "", emoji:getLocalCategoryEmoji(saved.category || ""), status:"classified", updatedAt:now }, "places")
-    : normalize({ ...saved, kind:"geography", category:saved.category || "", emoji:saved.emoji || "📍", status:"classified", updatedAt:now }, "geography");
-  state.saved.splice(idx, 1);
-  if (target === "places") state.places.push(converted);
-  else state.geography.push(converted);
-  await persistWorld();
-  renderAll();
-  if (state.map && state.markers.has(converted.id)) {
-    const marker = state.markers.get(converted.id);
-    state.map.panTo(marker.getLatLng());
-    marker.openPopup();
-  }
-  showToast(target === "places" ? "Convertido en local" : "Convertido en lugar");
+async function convertSaved(idv = "", targetKind = "geography") {
+  return withWorldWrite(async () => {
+    const key = state.saved.find((row) => row.id === idv)?.storageKey ?? idv;
+    const target = targetKind === "places" ? "places" : "geography";
+    const now = Date.now();
+    const result = await runTransaction(ref(db, firebasePaths.worldRoot(worldUserKey())), (world) => {
+      const saved = world?.saved?.[key];
+      if (!saved || world[target]?.[key]) return undefined;
+      const remaining = { ...world.saved };
+      delete remaining[key];
+      return {
+        ...world,
+        saved: remaining,
+        [target]: {
+          ...world[target],
+          [key]: { ...saved, kind:target, id:idv, status:"classified", updatedAt:now },
+        },
+      };
+    });
+    if (!result.committed) throw new Error("world-record-changed");
+    showToast(target === "places" ? "Convertido en local" : "Convertido en lugar");
+  });
 }
 
 async function saveEdit(){
   if (!state.editing) return;
-  console.log("[world:edit:start]", state.editing);
-  try {
+  const editing = state.editing;
+  return withWorldWrite(async () => {
     const rows = state.editing.kind === "places" ? state.places : (state.editing.kind === "saved" ? state.saved : state.geography);
-    const idx = rows.findIndex((x)=>x.id===state.editing.id); if (idx < 0) return;
+    const idx = rows.findIndex((x)=>x.id===state.editing.id); if (idx < 0) throw new Error("world-record-changed");
     const prev = rows[idx];
     const payload = state.editing.kind !== "places"
       ? { name:prev.name, emoji:prev.emoji, category:prev.category, country:$id("world-form-country").value.trim(), region:$id("world-form-region").value.trim(), city:$id("world-form-city").value.trim(), note:$id("world-geo-note").value.trim(), rating:state.geoRating }
       : (() => { const preview = syncLocalCategoryEmojiPreview("edit"); return { name:$id("world-place-edit-name").value.trim(), emoji:preview.emoji, category:preview.association?.category || preview.category, country:$id("world-place-edit-country").value.trim(), region:$id("world-place-edit-region").value.trim(), city:$id("world-place-edit-city").value.trim(), note:$id("world-place-edit-note").value.trim(), rating:state.placeRating, productName:$id("world-place-edit-product").value.trim(), price:parsePrice($id("world-place-edit-price").value), currency:"EUR" }; })();
-    if (state.editing.kind === "places") await ensureLocalCategoryEmoji(payload.category, payload.emoji);
-    rows[idx] = normalize({ ...prev, ...payload }, state.editing.kind);
-    await persistWorld();
-    console.log("[world:edit:save]", state.editing);
+    await changeWorldRecord(editing.kind, editing.id, (current) => current &&
+      Number(current.updatedAt || 0) === Number(editing.updatedAt || 0)
+      ? { ...current, ...payload, updatedAt:Date.now() }
+      : undefined);
+    if (editing.kind === "places") {
+      void ensureLocalCategoryEmoji(payload.category, payload.emoji).catch(console.warn);
+    }
+    if (state.editing !== editing) return;
     renderAll(); closeAddModal(); resetWorldAddModalState(); state.showEditLocationSearch = false; state.placeModalMode = "add"; setEditModeUI(); showToast("Cambios guardados");
-  } catch (error) { console.log("[world:edit:error]", error); }
+  });
 }
 
 async function searchGeo(q){ const u = new URL("https://nominatim.openstreetmap.org/search"); u.searchParams.set("q", q); u.searchParams.set("format", "jsonv2"); u.searchParams.set("addressdetails", "1"); u.searchParams.set("limit", "8"); const rows = await (await fetch(u)).json(); state.geoResults = (Array.isArray(rows) ? rows : []).map((r) => normalizeLocationAddress(r)).filter((r) => Number.isFinite(r.lat) && Number.isFinite(r.lon)); renderGeoResults(); }
@@ -919,6 +951,8 @@ async function useCurrentLocationForGeoPlace(){
 
 function bindUI(){
   const root=$id("view-world");
+  if (root.dataset.worldBound) return;
+  root.dataset.worldBound = "true";
   root.addEventListener("click", async (e)=>{ const t=e.target.closest("button,label"); if(!t) return; if(t.matches(".world-tab")) return setWindow(t.dataset.window); if(t.id==="world-open-add") { $id("world-add-toggle").checked=true; setAddMode("geo"); resetWorldAddModalState(); state.showEditLocationSearch = true; state.placeModalMode = "add"; setEditModeUI(); }
     if(t.id==="world-open-add-place") { openAddLocalModal(); }
     if(t.id==="world-place-use-current-location") { await useCurrentLocationForNewPlace(); }
@@ -929,7 +963,12 @@ function bindUI(){
     if(t.dataset.worldDelete){ const [kind,idv]=t.dataset.worldDelete.split(":"); await deleteItem(kind,idv); }
     if(t.dataset.worldConvertSaved){ const [kind,idv]=t.dataset.worldConvertSaved.split(":"); await convertSaved(idv, kind); }
     if(t.dataset.worldEdit){ const [kind,idv]=t.dataset.worldEdit.split(":"); openEdit(kind,idv); }
-    if(t.dataset.worldRate){ const [kind,idv]=t.dataset.worldRate.split(":"); const rows = kind === "geography" ? state.geography : state.places; const rec = rows.find((x)=>x.id===idv); if (!rec) return; rec.rating = Math.min(10, (rec.rating || 0) + 1); await persistWorld(); renderAll(); }
+    if(t.dataset.worldRate) {
+      const [kind,idv] = t.dataset.worldRate.split(":");
+      await withWorldWrite(() => changeWorldRecord(kind, idv, (current) => current
+        ? { ...current, rating:Math.min(10, (Number(current.rating) || 0) + 1), updatedAt:Date.now() }
+        : undefined));
+    }
     if (t.id === "world-geo-enable-search" || t.id === "world-place-enable-search") { state.showEditLocationSearch = true; setEditModeUI(); }
     if (t.dataset.worldMapFilterClear) clearWorldMapCategoryFilter(t.dataset.worldMapFilterClear);
     if (t.dataset.worldMapCenterBtn !== undefined) centerWorldMapOnCurrentLocation({ force:true });
@@ -957,8 +996,8 @@ function bindUI(){
   $id("world-locals-group").addEventListener("change", ()=> renderLocals());
   root.addEventListener("change", (e)=>{ if(e.target?.id==="world-map-stats-filter"){ state.mapStatsCountry = e.target.value; renderGeoList(); } if (e.target?.id === "world-map-category-filter-select" && e.target.value) { toggleWorldMapCategoryFilter(e.target.value); e.target.value = ""; } if (e.target?.id === "world-place-form-category-select" && e.target.value) { $id("world-place-form-category").value = e.target.value; console.log("[world:add-local:reuse-category]", e.target.value); syncLocalCategoryEmojiPreview("add"); }});
   root.addEventListener("input", (e)=>{ if (["world-place-form-category", "world-place-form-emoji"].includes(e.target?.id)) syncLocalCategoryEmojiPreview("add"); if (["world-place-edit-category", "world-place-edit-emoji"].includes(e.target?.id)) syncLocalCategoryEmojiPreview("edit"); });
-  $id("world-geo-save").addEventListener("click", async ()=>{ if (state.editing) return saveEdit(); if(!state.selectedGeo) return; const candidate = state.selectedGeoCandidate || {}; state.selectedGeo.note = $id("world-geo-note").value.trim(); state.selectedGeo.rating = state.geoRating; state.selectedGeo.country = $id("world-form-country").value.trim() || state.selectedGeo.country; state.selectedGeo.region = $id("world-form-region").value.trim() || state.selectedGeo.region; state.selectedGeo.city = $id("world-form-city").value.trim() || state.selectedGeo.city; state.selectedGeo.lat = Number(candidate.lat ?? state.selectedGeo.lat); state.selectedGeo.lon = Number(candidate.lon ?? candidate.lng ?? state.selectedGeo.lon); state.selectedGeo.lng = Number(state.selectedGeo.lon); state.selectedGeo.googleMapsDirectionsUrl = createGoogleMapsUrl(state.selectedGeo.lat, state.selectedGeo.lon); state.selectedGeo.googleMapsUrl = state.selectedGeo.googleMapsDirectionsUrl; console.log("[world:geo:save]", { id:state.selectedGeo.id, lat:state.selectedGeo.lat, lon:state.selectedGeo.lon, country:state.selectedGeo.country, region:state.selectedGeo.region, city:state.selectedGeo.city }); state.geography.push(state.selectedGeo); await persistWorld(); renderAll(); closeAddModal(); resetWorldAddModalState(); showToast("Guardado"); });
-  $id("world-place-save").addEventListener("click", async ()=>{ if (state.editing) return saveEdit(); if(!state.selectedPlace) return; const preview = syncLocalCategoryEmojiPreview("add"); const categorySaved = preview.association?.category || preview.category; const emojiSaved = preview.emoji || "📍"; await ensureLocalCategoryEmoji(categorySaved, emojiSaved); state.selectedPlace.rating = state.placeRating; state.selectedPlace.note = $id("world-place-note").value.trim(); state.selectedPlace.name = $id("world-place-form-name").value.trim() || state.selectedPlace.name; state.selectedPlace.category = categorySaved; state.selectedPlace.emoji = getLocalCategoryEmoji(categorySaved); state.selectedPlace.country = $id("world-place-form-country").value.trim() || state.selectedPlace.country; state.selectedPlace.region = $id("world-place-form-region").value.trim() || state.selectedPlace.region; state.selectedPlace.city = $id("world-place-form-city").value.trim() || state.selectedPlace.city; state.selectedPlace.productName = $id("world-place-form-product").value.trim(); state.selectedPlace.price = parsePrice($id("world-place-form-price").value); state.selectedPlace.currency = "EUR"; state.selectedPlace.lng = Number(state.selectedPlace.lon); state.selectedPlace.googleMapsDirectionsUrl = createGoogleMapsUrl(state.selectedPlace.lat, state.selectedPlace.lon); state.selectedPlace.googleMapsUrl = state.selectedPlace.googleMapsDirectionsUrl; if ((!String(state.selectedPlace.name || "").trim() || String(state.selectedPlace.name || "").trim() === "Nuevo local") && String(state.selectedPlace.address || "").trim()) state.selectedPlace.name = state.selectedPlace.address; if (!String(state.selectedPlace.label || "").trim() && String(state.selectedPlace.address || "").trim()) state.selectedPlace.label = state.selectedPlace.address; console.debug("[world:save:local:start]", state.selectedPlace); state.places.push(state.selectedPlace); await persistWorld(); console.debug("[world:save:local:stored]", state.selectedPlace); renderAll(); closeAddModal(); resetWorldAddModalState(); showToast("Guardado"); });
+  $id("world-geo-save").addEventListener("click", async ()=>{ if (state.editing) return saveEdit(); if(!state.selectedGeo) { showToast("Elige primero un resultado o tu ubicación."); return; } return withWorldWrite(async () => { const candidate = state.selectedGeoCandidate || {}; state.selectedGeo.note = $id("world-geo-note").value.trim(); state.selectedGeo.rating = state.geoRating; state.selectedGeo.country = $id("world-form-country").value.trim() || state.selectedGeo.country; state.selectedGeo.region = $id("world-form-region").value.trim() || state.selectedGeo.region; state.selectedGeo.city = $id("world-form-city").value.trim() || state.selectedGeo.city; state.selectedGeo.lat = Number(candidate.lat ?? state.selectedGeo.lat); state.selectedGeo.lon = Number(candidate.lon ?? candidate.lng ?? state.selectedGeo.lon); state.selectedGeo.lng = Number(state.selectedGeo.lon); state.selectedGeo.googleMapsDirectionsUrl = createGoogleMapsUrl(state.selectedGeo.lat, state.selectedGeo.lon); state.selectedGeo.googleMapsUrl = state.selectedGeo.googleMapsDirectionsUrl; console.log("[world:geo:save]", { id:state.selectedGeo.id, lat:state.selectedGeo.lat, lon:state.selectedGeo.lon, country:state.selectedGeo.country, region:state.selectedGeo.region, city:state.selectedGeo.city }); const record = state.selectedGeo; await changeWorldRecord("geography", record.id, (current) => current || record); renderAll(); closeAddModal(); resetWorldAddModalState(); showToast("Guardado"); }); });
+  $id("world-place-save").addEventListener("click", async ()=>{ if (state.editing) return saveEdit(); if(!state.selectedPlace) { showToast("Elige primero un resultado o tu ubicación."); return; } return withWorldWrite(async () => { const preview = syncLocalCategoryEmojiPreview("add"); const categorySaved = preview.association?.category || preview.category; const emojiSaved = preview.emoji || "📍";  state.selectedPlace.rating = state.placeRating; state.selectedPlace.note = $id("world-place-note").value.trim(); state.selectedPlace.name = $id("world-place-form-name").value.trim() || state.selectedPlace.name; state.selectedPlace.category = categorySaved; state.selectedPlace.emoji = emojiSaved; state.selectedPlace.country = $id("world-place-form-country").value.trim() || state.selectedPlace.country; state.selectedPlace.region = $id("world-place-form-region").value.trim() || state.selectedPlace.region; state.selectedPlace.city = $id("world-place-form-city").value.trim() || state.selectedPlace.city; state.selectedPlace.productName = $id("world-place-form-product").value.trim(); state.selectedPlace.price = parsePrice($id("world-place-form-price").value); state.selectedPlace.currency = "EUR"; state.selectedPlace.lng = Number(state.selectedPlace.lon); state.selectedPlace.googleMapsDirectionsUrl = createGoogleMapsUrl(state.selectedPlace.lat, state.selectedPlace.lon); state.selectedPlace.googleMapsUrl = state.selectedPlace.googleMapsDirectionsUrl; if ((!String(state.selectedPlace.name || "").trim() || String(state.selectedPlace.name || "").trim() === "Nuevo local") && String(state.selectedPlace.address || "").trim()) state.selectedPlace.name = state.selectedPlace.address; if (!String(state.selectedPlace.label || "").trim() && String(state.selectedPlace.address || "").trim()) state.selectedPlace.label = state.selectedPlace.address; console.debug("[world:save:local:start]", state.selectedPlace); const record = state.selectedPlace; await changeWorldRecord("places", record.id, (current) => current || record); void ensureLocalCategoryEmoji(categorySaved, emojiSaved).catch(console.warn); console.debug("[world:save:local:stored]", state.selectedPlace); renderAll(); closeAddModal(); resetWorldAddModalState(); showToast("Guardado"); }); });
   $id("world-place-edit-save").addEventListener("click", async ()=>{ if (!state.editing || state.editing.kind !== "places") return; await saveEdit(); });
   ["world-rating-stars","world-geo-rating-stars","world-place-edit-rating-stars"].forEach((rid)=>{ const rating = $id(rid); rating.addEventListener("pointerdown",(e)=>{ const move=(ev)=>{ const value=ratingFromPointer(rating, ev.clientX); if (rid === "world-geo-rating-stars") state.geoRating=value; else state.placeRating=value; renderRatings(); }; move(e); window.addEventListener("pointermove", move); const up=()=>{ window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); }; window.addEventListener("pointerup", up); }); });
 }
@@ -1013,12 +1052,12 @@ export async function init(){
   };
   state.unsubGeography=trackedOnValue(ref(db, geographyPath), (snap)=>{
     const data=snap.val()||{};
-    state.geography=Object.values(data).map((x)=>normalize(x,"geography"));
+    state.geography=Object.entries(data).filter(([, x]) => x && typeof x === "object").map(([key,x])=>({ ...normalize({ ...x, id:x.id || key },"geography"), storageKey:key }));
     rerender();
   }, { key:"world-geography", path:geographyPath, module:"world", mode:"onValue", reason:"world-geography", viewId:"view-world" }, onValue);
   if (savedPath) state.unsubSaved=trackedOnValue(ref(db, savedPath), (snap)=>{
     const data=snap.val()||{};
-    state.saved=Object.values(data).map((x)=>normalize({ ...x, lng:x.lng ?? x.lon, googleMapsDirectionsUrl:x.googleMapsDirectionsUrl || x.googleMapsUrl || createGoogleMapsUrl(x.lat, x.lon ?? x.lng), googleMapsUrl:x.googleMapsUrl || x.googleMapsDirectionsUrl || createGoogleMapsUrl(x.lat, x.lon ?? x.lng) },"saved"));
+    state.saved=Object.entries(data).filter(([, x]) => x && typeof x === "object").map(([key,x])=>({ ...normalize({ ...x, id:x.id || key, lng:x.lng ?? x.lon, googleMapsDirectionsUrl:x.googleMapsDirectionsUrl || x.googleMapsUrl || createGoogleMapsUrl(x.lat, x.lon ?? x.lng), googleMapsUrl:x.googleMapsUrl || x.googleMapsDirectionsUrl || createGoogleMapsUrl(x.lat, x.lon ?? x.lng) },"saved"), storageKey:key }));
     rerender();
   }, { key:"world-saved", path:savedPath, module:"world", mode:"onValue", reason:"world-saved", viewId:"view-world" }, onValue);
   if (categoryEmojisPath) state.unsubCategoryEmojis=trackedOnValue(ref(db, categoryEmojisPath), (snap)=>{
@@ -1031,12 +1070,12 @@ export async function init(){
     const data=snap.val()||{};
     const rawPlaces = Object.values(data);
     const migrated = migrateLocalCategoryEmojisFromPlaces(rawPlaces);
-    state.places=rawPlaces.map((x)=>normalize({ ...x, lng:x.lng ?? x.lon, googleMapsDirectionsUrl:x.googleMapsDirectionsUrl || x.googleMapsUrl || createGoogleMapsUrl(x.lat, x.lon ?? x.lng), googleMapsUrl:x.googleMapsUrl || x.googleMapsDirectionsUrl || createGoogleMapsUrl(x.lat, x.lon ?? x.lng) },"places"));
+    state.places=Object.entries(data).filter(([, x]) => x && typeof x === "object").map(([key,x])=>({ ...normalize({ ...x, id:x.id || key, lng:x.lng ?? x.lon, googleMapsDirectionsUrl:x.googleMapsDirectionsUrl || x.googleMapsUrl || createGoogleMapsUrl(x.lat, x.lon ?? x.lng), googleMapsUrl:x.googleMapsUrl || x.googleMapsDirectionsUrl || createGoogleMapsUrl(x.lat, x.lon ?? x.lng) },"places"), storageKey:key }));
     if (migrated && categoryEmojisPath) await set(ref(db, categoryEmojisPath), state.localCategoryEmojis || {});
     rerender();
   }, { key:"world-places", path:placesPath, module:"world", mode:"onValue", reason:"world-places", viewId:"view-world" }, onValue);
 }
-export function destroy(){ if(state.unsubGeography) state.unsubGeography(); if(state.unsubPlaces) state.unsubPlaces(); if(state.unsubSaved) state.unsubSaved(); if(state.unsubCategoryEmojis) state.unsubCategoryEmojis(); state.unsubGeography=null; state.unsubPlaces=null; state.unsubSaved=null; state.unsubCategoryEmojis=null; if(state.map){ destroyWorldMapLayers(); if (state.userLocationMarker) { state.userLocationMarker.remove(); state.userLocationMarker = null; } if (state.userLocationAccuracyCircle) { state.userLocationAccuracyCircle.remove(); state.userLocationAccuracyCircle = null; } destroyLeafletMap($id("world-map")); state.map=null; } if(state.miniMap){ destroyLeafletMap($id("world-mini-map")); state.miniMap=null; } state.initialized=false; }
+export function destroy(){ if(state.unsubGeography) state.unsubGeography(); if(state.unsubPlaces) state.unsubPlaces(); if(state.unsubSaved) state.unsubSaved(); if(state.unsubCategoryEmojis) state.unsubCategoryEmojis(); state.unsubGeography=null; state.unsubPlaces=null; state.unsubSaved=null; state.unsubCategoryEmojis=null; if(state.map){ destroyWorldMapLayers(); if (state.userLocationMarker) { state.userLocationMarker.remove(); state.userLocationMarker = null; } if (state.userLocationAccuracyCircle) { state.userLocationAccuracyCircle.remove(); state.userLocationAccuracyCircle = null; } destroyLeafletMap($id("world-map")); state.map=null; state._mapClusterBound=false; } if(state.miniMap){ destroyLeafletMap($id("world-mini-map")); state.miniMap=null; } state.initialized=false; }
 export async function onShow(){ if(!state.initialized) await init(); setWindow(state.activeWindow); invalidateLeafletMap(state.map,70); }
 export async function onHide(){ destroy(); }
 export function getListenerCount(){ return (state.unsubGeography?1:0) + (state.unsubPlaces?1:0) + (state.unsubSaved?1:0) + (state.unsubCategoryEmojis?1:0); }

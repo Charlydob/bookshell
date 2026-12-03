@@ -10601,6 +10601,9 @@ function resetMovementForm(overrides = {}) {
   state.balanceFormState = getEmptyMovementForm(overrides);
   const meta = getMovementFormMeta();
   meta.saving = false;
+  meta.pendingTxId = '';
+  meta.pendingRecurringId = '';
+  meta.saveError = '';
   meta.mode = String(overrides?.mode || 'create');
 }
 
@@ -10957,6 +10960,14 @@ function setMovementFormBusy(formEl = null, busy = false) {
     const idleLabel = String(button.dataset.submitLabel || button.textContent || '').trim();
     button.textContent = busy ? 'Guardando…' : idleLabel;
   });
+}
+
+function setMovementSaveError(formEl, message = '') {
+  getMovementFormMeta().saveError = message;
+  const status = formEl?.querySelector('[data-movement-save-error]');
+  if (!status) return;
+  status.textContent = message;
+  status.hidden = !message;
 }
 
 function movementAccountLabel(row = {}, accountsById = {}) {
@@ -15196,6 +15207,7 @@ function renderModal({ accounts = null, categories = null, txRows = null } = {})
     </header>
 
     <form class="finance-entry-form finance-tx-form fm-form fin-move-form" data-balance-form>
+      <p class="hint" data-movement-save-error role="alert" ${getMovementFormMeta().saveError ? '' : 'hidden'}>${escapeHtml(getMovementFormMeta().saveError || '')}</p>
       <input type="hidden" name="txId" value="${escapeHtml(txEdit?.id || '')}" />
       <input type="hidden" name="recurringId" value="${escapeHtml(linkedRecurringId)}" />
       <input type="hidden" name="recurringMonthKey" value="${escapeHtml(state.balanceFormState.recurringMonthKey || txEdit?.recurringMonthKey || defaultDate.slice(0, 7))}" />
@@ -21486,7 +21498,9 @@ if (event.target.matches('[data-fixed-expense-form]')) {
       event.preventDefault();
       const formEl = event.target;
       persistBalanceFormState(formEl);
-      if (getMovementFormMeta().saving) return;
+      const saveMeta = getMovementFormMeta();
+      if (saveMeta.saving) return;
+      setMovementSaveError(formEl);
       const form = new FormData(formEl);
       const txId = String(form.get('txId') || '').trim();
       const type = normalizeTxType(String(form.get('type') || 'expense'));
@@ -21581,7 +21595,7 @@ if (event.target.matches('[data-fixed-expense-form]')) {
       }
       let effectiveRecurringId = String(form.get('recurringId') || prev?.recurringId || '').trim();
       if (requestedRecurringTemplateUpdate && !effectiveRecurringId) {
-        effectiveRecurringId = push(ref(db, `${state.financePath}/recurring`)).key;
+        effectiveRecurringId = saveMeta.pendingRecurringId ||= push(ref(db, `${state.financePath}/recurring`)).key;
       }
       const linkedRecurringTemplate = effectiveRecurringId
         ? (state.balance?.recurring?.[effectiveRecurringId] || null)
@@ -21612,7 +21626,7 @@ if (event.target.matches('[data-fixed-expense-form]')) {
         if (duplicate) prev = duplicate;
       }
       const isNewMovement = !String(txId || '').trim() && !String(prev?.id || '').trim();
-      const saveId = txId || prev?.id || push(ref(db, `${state.financePath}/transactions`)).key;
+      const saveId = txId || prev?.id || (saveMeta.pendingTxId ||= push(ref(db, `${state.financePath}/transactions`)).key);
       console.log('[finance:edit:save:start]', { txId, saveId, hasPrev: !!prev });
       const writeTs = nowTs();
       const scheduledRecurringDateISO = effectiveRecurringId
@@ -21734,7 +21748,7 @@ if (event.target.matches('[data-fixed-expense-form]')) {
         clearFinanceDerivedCaches();
       } catch (error) {
         log('firebase error on movement save', error);
-        toast('No se pudo guardar el movimiento');
+        setMovementSaveError(formEl, 'No se pudo confirmar el guardado. Tus datos siguen en el formulario; puedes reintentar.');
         setMovementFormBusy(formEl, false);
         return;
       }

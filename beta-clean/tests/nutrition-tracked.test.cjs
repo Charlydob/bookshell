@@ -15,12 +15,13 @@ test('water has its own daily total, progress and transaction, not a meal entry'
  const date='2026-12-03',logs={[date]:{meals:{breakfast:{entries:[{name:'Coffee'}]}},waterMl:500},'2026-12-04':{meals:{}}};
  const box={dataset:{},innerHTML:'',querySelector:()=>null,addEventListener:()=>{}};
  let stored=750,fail=false;const writes=[];
- const ctx={document:{activeElement:null},$macroWater:box,waterSaving:false,waterStatus:'',selectedMacroDate:date,getDailyLog:d=>logs[d],nutritionRootPath:()=> 'recipes/nutrition',ref:(_,p)=>p,db:{},cacheNutrition:()=>{},console:{warn:()=>{}},set:async(p,v)=>{if(fail)throw Error('offline');writes.push([p,v]);stored=v;},runValueTransaction:async(p,fn)=>{if(fail)throw Error('offline');const next=fn(stored);writes.push([p,next]);stored=next;return {committed:true,snapshot:{val:()=>next}};}};
+ const ctx={document:{activeElement:null},$macroWater:box,waterSaving:false,waterStatus:'',waterEditDraft:null,selectedMacroDate:date,getDailyLog:d=>logs[d],nutritionRootPath:()=> 'recipes/nutrition',ref:(_,p)=>p,db:{},cacheNutrition:()=>{},console:{warn:()=>{}},set:async(p,v)=>{if(fail)throw Error('offline');writes.push([p,v]);stored=v;},runValueTransaction:async(p,fn)=>{if(fail)throw Error('offline');const next=fn(stored);writes.push([p,next]);stored=next;return {committed:true,snapshot:{val:()=>next}};}};
  vm.createContext(ctx);vm.runInContext(normalize+water,ctx);
  ctx.renderWaterCard();assert.match(box.innerHTML,/width:25%/);
  await ctx.saveWater(date,250,{increment:true});assert.equal(logs[date].waterMl,1000);assert.match(box.innerHTML,/width:50%/);assert.deepEqual(writes[0],['recipes/nutrition/dailyLogsByDate/2026-12-03/waterMl',1000]);
  await ctx.saveWater(date,2300);assert.equal(logs[date].waterMl,2300);assert.match(box.innerHTML,/width:100%/);assert.match(box.innerHTML,/Objetivo alcanzado/);
  fail=true;await ctx.saveWater(date,250,{increment:true});assert.equal(logs[date].waterMl,2300);assert.match(box.innerHTML,/No se pudo guardar/);
+ await ctx.saveWater(date,2410);assert.equal(logs[date].waterMl,2300);assert.match(box.innerHTML,/value="2410"/);assert.match(box.innerHTML,/<details[^>]+open/);
  assert.equal(logs[date].meals.breakfast.entries.length,1);assert.equal(logs['2026-12-04'].waterMl,undefined);assert.match(src,/waterMl: normalizeWaterMl\(log.waterMl\)/);
  const {runQuery}=require('../jarvis/modules');const q=runQuery({recipes:{nutrition:{dailyLogsByDate:logs}}},'nutrition',{collection:'dailyLogsByDate',limit:30,offset:0},()=> 'revision');assert.equal(q.items[0].data.waterMl,2300);
 });

@@ -1,4 +1,4 @@
-importScripts("./scripts/shared/config/release.js?v=2026-12-03-water1");
+importScripts("./scripts/shared/config/release.js?v=2026-12-03-nutrition-safe1");
 
 const BOOKSHELL_RELEASE = self.__BOOKSHELL_RELEASE__ || {};
 const APP_VERSION = String(BOOKSHELL_RELEASE.version || "dev");

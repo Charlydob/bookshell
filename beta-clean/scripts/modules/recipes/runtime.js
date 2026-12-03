@@ -22,7 +22,8 @@ import {
   get,
   set,
   remove,
-  runValueTransaction
+  runValueTransaction,
+  update
 } from "../../shared/data/index.js";
 
 const recipesRuntimeApi = {
@@ -362,6 +363,7 @@ if ($viewRecipes) {
   const $macroWater = document.getElementById("macro-water");
   let waterSaving = false;
   let waterStatus = "";
+  let waterEditDraft = null;
   const $macroComparisonPanel = document.getElementById("macro-products-comparison-panel");
   const $macroComparisonProductSelect = document.getElementById("macro-comparison-product-select");
   const $macroComparisonSelectedTags = document.getElementById("macro-comparison-selected-tags");
@@ -2432,20 +2434,40 @@ const $recipeImportStatus = document.getElementById("recipe-import-status");
 
   function buildConsumptionEntryFromEditor(args) { return globalThis.BookshellNutrition.context(nutritionProducts,financeProducts,generateId,Date.now()).productEntry(args); }
 
-  function persistConsumptionEntry(entry, { meal, entryTarget = null, date = selectedMacroDate } = {}) {
+  function persistConsumptionEntry(entry, { meal, date = selectedMacroDate } = {}) {
     const log = getDailyLog(date);
     const safeMeal = mealOrder.includes(meal || entry?.mealSlot) ? (meal || entry.mealSlot) : "breakfast";
-    if (entryTarget && Number.isFinite(Number(entryTarget.idx))) {
-      const idx = Number(entryTarget.idx);
-      if (log?.meals?.[safeMeal]?.entries?.[idx]) {
-        log.meals[safeMeal].entries[idx] = { ...log.meals[safeMeal].entries[idx], ...entry, mealSlot: safeMeal };
-      }
-    } else {
-      log.meals[safeMeal].entries.unshift({ ...entry, mealSlot: safeMeal });
-    }
-    persistNutrition();
+    log.meals[safeMeal].entries.unshift({ ...entry, mealSlot: safeMeal });
+    persistNutrition({ kind: "meal", meal: safeMeal, date });
     renderMacrosView();
     return { meal: safeMeal };
+  }
+
+  async function saveEditedConsumption(date, meal, previousEntry, replacement) {
+    const root = nutritionRootPath();
+    const entryId = previousEntry?.entryId;
+    if (!root || !entryId || !mealOrder.includes(meal) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+    const amount = entry => Number(entry?.amount) || Number(entry?.grams) || 0;
+    const unit = entry => normalizeUnit(entry?.unit || "g") || "g";
+    const productId = entry => String(entry?.refId || entry?.productId || "");
+    const expected = [amount(previousEntry), unit(previousEntry), productId(previousEntry)];
+    const snapshot = JSON.parse(JSON.stringify(replacement));
+    const result = await runValueTransaction(ref(db, `${root}/dailyLogsByDate/${date}/meals/${meal}/entries`), rows => {
+      if (!Array.isArray(rows)) return undefined;
+      const identify = row => String(row?.entryId || row?.id || "") === entryId;
+      const matches = rows.filter(identify);
+      if (matches.length !== 1) return undefined;
+      const [stored] = matches;
+      if (amount(stored) !== expected[0] || unit(stored) !== expected[1] || productId(stored) !== expected[2]) return undefined;
+      return rows.map(row => identify(row) ? { ...row, ...snapshot, entryId, mealSlot: meal } : row);
+    });
+    if (!result.committed) return false;
+    // A concurrent insert in the same meal remains visible and intact.
+    const log = getDailyLog(date);
+    log.meals[meal].entries = normalizeDailyLogs({ [date]: { meals: { [meal]: { entries: result.snapshot.val() } } } })[date].meals[meal].entries;
+    cacheNutrition();
+    renderMacrosView();
+    return true;
   }
 
   function normalizeDate(dateStr) {
@@ -5278,12 +5300,18 @@ $recipeImportBtn?.addEventListener("click", () => {
     macroTargets = normalizeMacroTargets(merged);
   }
 
+  function nutritionProductRows(raw) {
+    const rows = Array.isArray(raw) ? raw : raw && typeof raw === "object"
+      ? Object.entries(raw).map(([id, product]) => product && typeof product === "object" ? { ...product, id: product.id || id } : null) : [];
+    return rows.filter(product => product && typeof product === "object").map(normalizeNutritionProductEntry).filter(product => product.name);
+  }
+
   function loadNutritionCache() {
     try {
       const raw = localStorage.getItem(`${getStorageKey()}.nutrition`);
       if (!raw) return;
       const parsed = JSON.parse(raw);
-      nutritionProducts = Array.isArray(parsed.products) ? parsed.products.map(normalizeNutritionProductEntry).filter((p) => p.name) : [];
+      nutritionProducts = nutritionProductRows(parsed.products);
       dailyLogsByDate = normalizeDailyLogs(parsed.dailyLogsByDate && typeof parsed.dailyLogsByDate === "object" ? parsed.dailyLogsByDate : {});
       macroTargets = normalizeMacroTargets(parsed.macroTargets || parsed.goals || {});
       nutritionIntegrationConfig = normalizeIntegrationConfig(parsed.integrationConfig || {});
@@ -5322,7 +5350,7 @@ $recipeImportBtn?.addEventListener("click", () => {
       if (!root) return;
       nutritionUnsubscribe = trackedOnValue(ref(db, root), (snap) => {
         const data = snap.val() || {};
-        const remoteProducts = Array.isArray(data.products) ? data.products.map(normalizeNutritionProductEntry).filter((p) => p.name) : [];
+        const remoteProducts = nutritionProductRows(data.products);
         const remoteLogs = normalizeDailyLogs(data.dailyLogsByDate && typeof data.dailyLogsByDate === "object" ? data.dailyLogsByDate : {});
         const remoteMacroTargets = normalizeMacroTargets(data.macroTargets || data.goals || {});
         const remoteIntegrationConfig = normalizeIntegrationConfig(data.integrationConfig || {});
@@ -5338,13 +5366,18 @@ $recipeImportBtn?.addEventListener("click", () => {
           || Object.keys(data?.macroTargets || data?.goals || {}).length
           || Object.keys(remoteConsumptionGuidance?.budgetsByProductId || {}).length
           || Object.keys(remoteConsumptionGuidance?.limitsByProductId || {}).length;
-        if (!hasRemoteData) {
+        if (!hasRemoteData && snap.val() == null) {
           const hasLocalData = nutritionProducts.length
             || Object.keys(dailyLogsByDate || {}).length
             || Object.keys(nutritionConsumptionGuidance?.budgetsByProductId || {}).length
             || Object.keys(nutritionConsumptionGuidance?.limitsByProductId || {}).length;
           if (hasLocalData) {
-            persistNutrition();
+            if (!nutritionMigrationAttempts.has(root)) {
+              nutritionMigrationAttempts.add(root);
+              persistNutrition({ kind: "migration" });
+            }
+            // A confirmed empty remote snapshot must not discard the only local copy
+            // if the one-time safe migration is pending or could not be saved.
             return;
           }
         }
@@ -5414,30 +5447,74 @@ $recipeImportBtn?.addEventListener("click", () => {
     if (refreshUi) refreshUI();
   }
 
-  function persistNutrition() {
-    dailyLogsByDate = normalizeDailyLogs(dailyLogsByDate);
-    nutritionSyncMeta = {
-      version: 2,
-      migratedAt: nutritionSyncMeta.migratedAt || Date.now(),
-      updatedAt: Date.now(),
-    };
-    const payload = {
-      products: nutritionProducts,
-      dailyLogsByDate,
-      macroTargets,
-      integrationConfig: nutritionIntegrationConfig,
-      consumptionGuidance: nutritionConsumptionGuidance,
-      syncMeta: nutritionSyncMeta,
-      updatedAt: nutritionSyncMeta.updatedAt,
-    };
+  const nutritionMigrationAttempts = new Set();
+  const nutritionSaveFailures = new Set();
+  let nutritionPendingSaves = 0;
+
+  function renderNutritionSaveStatus() {
+    const node = document.getElementById("nutrition-save-status");
+    if (!node) return;
+    node.textContent = nutritionSaveFailures.size ? "Hay cambios de nutrición sin sincronizar. Revisa la conexión antes de salir."
+      : nutritionPendingSaves ? "Guardando cambios…" : "";
+  }
+
+  async function persistNutrition({ kind, meal, date = selectedMacroDate, product } = {}) {
     const root = nutritionRootPath();
-    if (root) {
-      try {
-        set(ref(db, root), payload);
-      } catch (err) { console.warn("No se pudo sincronizar nutrición", err); }
-    }
+    const target = kind === "meal" ? `dailyLogsByDate/${date}/meals/${meal}/entries` : kind;
+    let payload;
+    if (kind === "meal" && /^\d{4}-\d{2}-\d{2}$/.test(date) && mealOrder.includes(meal)) {
+      payload = getDailyLog(date).meals[meal].entries;
+    } else if (kind === "products" && product?.id) payload = product;
+    else if (kind === "macroTargets") payload = macroTargets;
+    else if (kind === "integrationConfig") payload = nutritionIntegrationConfig;
+    else if (kind === "consumptionGuidance") payload = nutritionConsumptionGuidance;
+    else if (kind === "migration") {
+      payload = {
+        products: nutritionProducts.filter(product => product.source !== "public"),
+        dailyLogsByDate: normalizeDailyLogs(dailyLogsByDate),
+        macroTargets,
+        integrationConfig: nutritionIntegrationConfig,
+        consumptionGuidance: nutritionConsumptionGuidance,
+      };
+    } else return false;
+
+    payload = JSON.parse(JSON.stringify(payload));
     cacheNutrition();
     if ($recipesPanelShopping?.classList.contains("is-active")) renderShoppingView();
+    const statusKey = `${root || "local"}/${target}${kind === "products" ? "/" + product.id : ""}`;
+    nutritionPendingSaves++;
+    renderNutritionSaveStatus();
+    try {
+      if (!root) throw new Error("No hay sesión para sincronizar nutrición.");
+      if (kind === "migration") {
+        await runValueTransaction(ref(db, root), previous => previous == null ? payload : undefined);
+      } else if (kind === "products") {
+        const result = await runValueTransaction(ref(db, `${root}/products`), previous => {
+          if (Array.isArray(previous)) {
+            const index = previous.findIndex(item => item?.id === payload.id);
+            if (index < 0) return [...previous, payload];
+            return previous.map((item, i) => i === index ? { ...item, ...payload } : item);
+          }
+          const existing = previous && typeof previous === "object" ? previous : {};
+          const storedKey = Object.keys(existing).find(key => existing[key]?.id === payload.id) || payload.id;
+          return { ...existing, [storedKey]: { ...existing[storedKey], ...payload } };
+        });
+        if (!result.committed) throw new Error("El producto no se guardó.");
+      } else {
+        // Patch only the requested leaf. A meal save must never replace water, goals,
+        // other meals or days, barcodes, or changes made by another device.
+        await update(ref(db, root), { [target]: payload });
+      }
+      nutritionSaveFailures.delete(statusKey);
+      return true;
+    } catch (error) {
+      nutritionSaveFailures.add(statusKey);
+      console.warn("No se pudo sincronizar nutrición", error);
+      return false;
+    } finally {
+      nutritionPendingSaves--;
+      renderNutritionSaveStatus();
+    }
   }
 
   function recalcRecipeNutrition(recipe) {
@@ -6342,7 +6419,7 @@ $recipeImportBtn?.addEventListener("click", () => {
           draft.protein_pct = Math.max(0, rest - draft.carbs_pct);
         }
         setMacroTargetsFromPercentages(draft);
-        persistNutrition();
+        persistNutrition({ kind: "macroTargets" });
         renderMacroTargetEditor();
         renderMacrosView();
       });
@@ -6750,6 +6827,8 @@ $recipeImportBtn?.addEventListener("click", () => {
     const editing = $macroWater.querySelector("input[name=waterTotal]");
     const draft = !waterSaving && editing && $macroWater.dataset.date === selectedMacroDate && editing === document.activeElement ? editing.value : null;
     if (draft !== null) return;
+    const sameDate = $macroWater.dataset.date === selectedMacroDate;
+    const editOpen = (sameDate && $macroWater.querySelector(".macro-water-edit")?.open) || waterEditDraft?.date === selectedMacroDate;
     $macroWater.dataset.date = selectedMacroDate;
     const goal = 2000;
     const consumed = normalizeWaterMl(getDailyLog(selectedMacroDate).waterMl);
@@ -6760,7 +6839,7 @@ $recipeImportBtn?.addEventListener("click", () => {
       <div class="macro-progress" role="progressbar" aria-label="Objetivo diario de agua" aria-valuemin="0" aria-valuemax="2000" aria-valuenow="${Math.min(goal,consumed)}" aria-valuetext="${consumed} de 2000 ml"><span style="width:${percent}%"></span></div>
       <div class="macro-water-caption">${consumed >= goal ? "Objetivo alcanzado" : `Quedan ${goal-consumed} ml`}</div>
       <div class="macro-water-buttons"><button type="button" class="btn ghost btn-compact" data-water-add="250" ${waterSaving ? "disabled" : ""}>+250 ml</button><button type="button" class="btn ghost btn-compact" data-water-add="500" ${waterSaving ? "disabled" : ""}>+500 ml</button></div>
-      <form class="macro-water-form"><label>Editar total (ml)<input name="waterTotal" type="number" min="0" max="20000" step="1" inputmode="numeric" required value="${consumed}" ${waterSaving ? "disabled" : ""}></label><button class="btn ghost btn-compact" type="submit" ${waterSaving ? "disabled" : ""}>Guardar</button></form>
+      <details class="macro-water-edit" ${editOpen ? "open" : ""}><summary>Editar total</summary><form class="macro-water-form"><label>Total (ml)<input name="waterTotal" type="number" min="0" max="20000" step="1" inputmode="numeric" required value="${waterEditDraft?.date === selectedMacroDate ? waterEditDraft.value : consumed}" ${waterSaving ? "disabled" : ""}></label><button class="btn ghost btn-compact" type="submit" ${waterSaving ? "disabled" : ""}>Guardar</button></form></details>
       <div class="macro-water-status" role="status">${waterStatus}</div>
     </article>`;
   }
@@ -6773,6 +6852,7 @@ $recipeImportBtn?.addEventListener("click", () => {
       renderWaterCard();
       return;
     }
+    if (!increment) waterEditDraft = { date, value };
     waterSaving = true;
     waterStatus = "Guardando…";
     renderWaterCard();
@@ -6789,11 +6869,12 @@ $recipeImportBtn?.addEventListener("click", () => {
         await set(waterRef, value);
       }
       getDailyLog(date).waterMl = value;
+      if (!increment && waterEditDraft?.date === date) waterEditDraft = null;
       cacheNutrition();
       waterStatus = "";
     } catch (error) {
       console.warn("No se pudo guardar el agua", error);
-      waterStatus = "No se pudo guardar. Actualiza la vista y vuelve a intentarlo.";
+      waterStatus = "No se pudo guardar. Revisa la conexión y vuelve a intentarlo.";
     } finally {
       waterSaving = false;
       renderWaterCard();
@@ -7062,7 +7143,8 @@ $recipeImportBtn?.addEventListener("click", () => {
 
   let _macroProductMeal = "breakfast";
   let _macroProductDraft = null;
-  let _macroProductEntryTarget = null; // { meal, idx } cuando se edita una entrada consumida
+  let _macroProductSaving = false;
+  let _macroProductEntryTarget = null; // { meal, date, entryId } al editar consumo
   let _macroProductRecipeIngredientTarget = null; // { recipeId, ingredientId }
 
   function setMacroProductEditing(editing) {
@@ -7078,6 +7160,7 @@ $recipeImportBtn?.addEventListener("click", () => {
   }
 
   function closeMacroProductModal() {
+    if (_macroProductSaving) return;
     $macroProductModalBackdrop?.classList.add("hidden");
     syncRecipeModalLayerState();
     _macroProductDraft = null;
@@ -7590,7 +7673,7 @@ $recipeImportBtn?.addEventListener("click", () => {
         macros: snapshotPer100,
         source: "snapshot",
       };
-      openMacroProductModal(found || fallback, meal, consumedAmount || 100, { meal, idx: i }, { initialUnit: consumedUnit });
+      openMacroProductModal(found || fallback, meal, consumedAmount || 100, { meal, date: selectedMacroDate, entryId: entry.entryId }, { initialUnit: consumedUnit });
       return;
     }
 
@@ -7628,7 +7711,7 @@ $recipeImportBtn?.addEventListener("click", () => {
         });
       }
 
-      persistNutrition();
+      persistNutrition({ kind: "meal", meal });
       renderMacrosView();
     }
   }
@@ -7914,7 +7997,7 @@ $recipeImportBtn?.addEventListener("click", () => {
     log.meals[meal].entries = nextEntries;
     macroExpandedRecipes.add(recipeEntry.entryId);
     clearMacroSelection(meal);
-    persistNutrition();
+    persistNutrition({ kind: "meal", meal });
     renderMacrosView();
     refreshUI();
   }
@@ -7991,7 +8074,7 @@ $recipeImportBtn?.addEventListener("click", () => {
       lastUsedAt: Date.now(),
     });
     bumpMacroUsage("recipes", recipe.id);
-    persistNutrition();
+    persistNutrition({ kind: "meal", meal });
     renderMacrosView();
     logMacroEvent(["recipe"], "receta añadida con side effects", { recipeId: recipe.id, servings, productsResolved: sideEffects.productsResolved, productsTotal: sideEffects.productsTotal }, "info");
     applyRecipeSideEffects(sideEffects, selectedMacroDate, 1, "recipe");
@@ -8052,7 +8135,7 @@ $recipeImportBtn?.addEventListener("click", () => {
     });
     ingredients[targetIdx] = updated;
     updateRecipeEntryFromIngredients(entry, ingredients);
-    persistNutrition();
+    persistNutrition({ kind: "meal", meal });
     renderMacrosView();
   }
 
@@ -8100,9 +8183,11 @@ $recipeImportBtn?.addEventListener("click", () => {
     };
     if (!normalized.name) return null;
     const i = nutritionProducts.findIndex((p) => p.id === normalized.id || (normalized.barcode && p.barcode === normalized.barcode));
-    if (i >= 0) nutritionProducts[i] = { ...nutritionProducts[i], ...normalized };
-    else nutritionProducts.unshift(normalized);
-    persistNutrition();
+    if (i >= 0) {
+      normalized.id = nutritionProducts[i].id || normalized.id;
+      nutritionProducts[i] = { ...nutritionProducts[i], ...normalized };
+    } else nutritionProducts.unshift(normalized);
+    persistNutrition({ kind: "products", product: normalized });
       recalcAllRecipesNutrition();
       refreshUI();
       if (currentUid) {
@@ -8122,7 +8207,7 @@ $recipeImportBtn?.addEventListener("click", () => {
       if (match) {
         const cloned = clonePublicItemToUserCatalog(match, { id: generateId() });
         nutritionProducts.unshift(cloned);
-        persistNutrition();
+        persistNutrition({ kind: "products", product: cloned });
         return cloned;
       }
     } catch (err) {
@@ -10506,7 +10591,7 @@ $recipeImportBtn?.addEventListener("click", () => {
       ...(nutritionConsumptionGuidance || {}),
       budgetsByProductId,
     });
-    persistNutrition();
+    persistNutrition({ kind: "consumptionGuidance" });
     if ($recipesPanelStatistics?.classList.contains("is-active")) renderStatisticsView();
   }
 
@@ -10656,7 +10741,7 @@ $recipeImportBtn?.addEventListener("click", () => {
     }
     if (key === "kcal") setMacroTargetsFromGrams({ kcalTarget: Math.max(0, nextNum) });
     else setMacroTargetsFromGrams({ [`${key}_g`]: Math.max(0, nextNum) });
-    persistNutrition();
+    persistNutrition({ kind: "macroTargets" });
     renderMacrosView();
     renderStatisticsView();
   });
@@ -10667,19 +10752,19 @@ $recipeImportBtn?.addEventListener("click", () => {
   });
   $macroWorkKcal?.addEventListener("change", (e) => {
     nutritionIntegrationConfig.workCaloriesPerMatchedDay = Math.max(0, Number(e.target.value) || 0);
-    persistNutrition();
+    persistNutrition({ kind: "integrationConfig" });
     renderMacrosView();
   });
   $macroBodyweightKg?.addEventListener("change", (e) => {
     const n = Number(e.target.value);
     nutritionIntegrationConfig.bodyWeightKg = Number.isFinite(n) && n > 0 ? n : null;
-    persistNutrition();
+    persistNutrition({ kind: "integrationConfig" });
     renderMacrosView();
   });
   $macroWorkHabits?.addEventListener("change", () => {
     const selected = Array.from($macroWorkHabits.selectedOptions || []).map((opt) => String(opt.value || "").trim()).filter(Boolean);
     nutritionIntegrationConfig.linkedWorkHabitIds = Array.from(new Set(selected));
-    persistNutrition();
+    persistNutrition({ kind: "integrationConfig" });
     renderMacrosView();
   });
 
@@ -10713,7 +10798,7 @@ $recipeImportBtn?.addEventListener("click", () => {
     const entry = log?.meals?.[meal]?.entries?.[i];
     if (!entry) return;
     entry.servingsCount = normalizeEntryServingsCount(countInput.value);
-    persistNutrition();
+    persistNutrition({ kind: "meal", meal });
     renderMacrosView();
     return;
   });
@@ -10817,7 +10902,7 @@ $recipeImportBtn?.addEventListener("click", () => {
       const i = Number(idx);
       if (log.meals?.[meal]?.entries?.[i]) {
         const removed = log.meals[meal].entries.splice(i, 1)[0];
-        persistNutrition();
+        persistNutrition({ kind: "meal", meal });
         renderMacrosView();
         if (removed?.sideEffects) applyRecipeSideEffects(removed.sideEffects, selectedMacroDate, -1, removed.type || "entry");
         else applyEntryHabitImpact(removed, selectedMacroDate, -1);
@@ -10850,7 +10935,7 @@ $recipeImportBtn?.addEventListener("click", () => {
         if (macroExpandedRecipes.has(entryId)) macroExpandedRecipes.delete(entryId);
         else macroExpandedRecipes.add(entryId);
         entry.expanded = macroExpandedRecipes.has(entryId);
-        persistNutrition();
+        // Expanding is a UI action, not a nutrition write.
         renderMacrosView();
         return;
       }
@@ -11094,7 +11179,8 @@ $recipeImportBtn?.addEventListener("click", () => {
   $macroProductModalClose?.addEventListener("click", closeMacroProductModal);
   $macroProductCancel?.addEventListener("click", closeMacroProductModal);
   $macroProductModalBackdrop?.addEventListener("click", (e) => { if (e.target === $macroProductModalBackdrop) closeMacroProductModal(); });
-  function submitMacroProductFromModal({ appendToExisting = false } = {}) {
+  async function submitMacroProductFromModal({ appendToExisting = false } = {}) {
+    if (_macroProductSaving) return;
     const draft = readMacroProductDraftFromForm();
     const amountState = resolveMacroProductAmountState(draft);
     const rawAmount = amountState.amount;
@@ -11105,6 +11191,14 @@ $recipeImportBtn?.addEventListener("click", () => {
       return;
     }
 
+    const editTarget = _macroProductEntryTarget;
+    const editMatches = editTarget
+      ? getDailyLog(editTarget.date)?.meals?.[editTarget.meal]?.entries?.filter(row => row.entryId === editTarget.entryId) || []
+      : [];
+    if (editTarget && (!editTarget.entryId || editMatches.length !== 1)) {
+      if ($macroProductSummary) $macroProductSummary.textContent = "Ese consumo ha cambiado. Cierra y vuelve a abrir la entrada antes de guardar.";
+      return;
+    }
     const saved = saveProduct(draft);
     if (!saved) {
       if ($macroProductSummary) $macroProductSummary.textContent = "Pon un nombre para guardar el producto.";
@@ -11136,11 +11230,10 @@ $recipeImportBtn?.addEventListener("click", () => {
       closeMacroProductModal();
       return;
     }
-    if (_macroProductEntryTarget) {
-      const { meal, idx } = _macroProductEntryTarget;
-      const log = getDailyLog(selectedMacroDate);
-      const entry = log?.meals?.[meal]?.entries?.[Number(idx)];
-      if (entry) {
+    if (editTarget) {
+      const { meal, date } = editTarget;
+      const [entry] = editMatches;
+      {
         let nextAmount = Math.max(0, Number(rawAmount) || 0);
         let nextUnit = normalizeUnit(rawUnit || "g") || "g";
         if (appendToExisting) {
@@ -11172,9 +11265,25 @@ $recipeImportBtn?.addEventListener("click", () => {
           financeCost: Math.max(0, Number(entry?.sideEffects?.financeCost) || 0),
         };
         const rebuiltEntry = buildConsumptionEntryFromEditor({ product: saved, amount: nextAmount, unit: nextUnit, meal });
-        persistConsumptionEntry(rebuiltEntry, { meal, entryTarget: { idx: Number(idx) } });
-        applyRecipeSideEffects(prevEffects, selectedMacroDate, -1, "entry_edit_old");
-        applyRecipeSideEffects(rebuiltEntry.sideEffects || buildProductSideEffects(saved, 1), selectedMacroDate, 1, "entry_edit_new");
+        _macroProductSaving = true;
+        if ($macroProductAdd) $macroProductAdd.disabled = true;
+        if ($macroProductAddMore) $macroProductAddMore.disabled = true;
+        try {
+          if (!await saveEditedConsumption(date, meal, entry, rebuiltEntry)) {
+            if ($macroProductSummary) $macroProductSummary.textContent = "Ese consumo ha cambiado. Tu edición no se guardó; vuelve a abrir la entrada.";
+            return;
+          }
+        } catch (error) {
+          console.warn("No se pudo guardar el consumo", error);
+          if ($macroProductSummary) $macroProductSummary.textContent = "No se pudo confirmar el guardado. Revisa la conexión; no se han borrado tus campos.";
+          return;
+        } finally {
+          _macroProductSaving = false;
+          if ($macroProductAdd) $macroProductAdd.disabled = false;
+          if ($macroProductAddMore) $macroProductAddMore.disabled = false;
+        }
+        applyRecipeSideEffects(prevEffects, date, -1, "entry_edit_old");
+        applyRecipeSideEffects(rebuiltEntry.sideEffects || buildProductSideEffects(saved, 1), date, 1, "entry_edit_new");
       }
 	    } else {
 	      const baseUnit = normalizeUnit(saved.baseUnit || saved.servingBaseUnit || "g") || "g";

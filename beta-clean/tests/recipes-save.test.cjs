@@ -17,3 +17,16 @@ test('Recetas guarda o elimina copia actual y antigua en la misma operación',as
   assert.equal(call[1]['items/r1'],null);
   await assert.rejects(c.writeRecipeCopies('water',null));
 });
+
+test('añadir una comida conserva filas concurrentes y evita repetir el mismo identificador',async()=>{
+ const rows=[{entryId:'another'}];
+ const c=vm.createContext({
+   selectedMacroDate:'2026-12-03',mealOrder:['breakfast'],
+   changeMealEntries:async(date,meal,change)=>{assert.equal(date,'2026-12-03');assert.equal(meal,'breakfast');return change(rows);},
+ });
+ vm.runInContext(source.slice(source.indexOf('  async function persistConsumptionEntry('),source.indexOf('  async function saveEditedConsumption(')),c);
+ const update=await c.persistConsumptionEntry({entryId:'new'},{meal:'breakfast'});
+ assert.equal(update.length,2);
+ assert.equal(update[1],rows[0]);
+ assert.equal(await c.persistConsumptionEntry({entryId:'another'},{meal:'breakfast'}),rows);
+});

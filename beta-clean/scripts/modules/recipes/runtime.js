@@ -2426,13 +2426,39 @@ const $recipeImportStatus = document.getElementById("recipe-import-status");
 
   function buildConsumptionEntryFromEditor(args) { return globalThis.BookshellNutrition.context(nutritionProducts,financeProducts,generateId,Date.now()).productEntry(args); }
 
-  function persistConsumptionEntry(entry, { meal, date = selectedMacroDate } = {}) {
-    const log = getDailyLog(date);
+  async function changeMealEntries(date, meal, change) {
+    const root = nutritionRootPath();
+    if (!root || !mealOrder.includes(meal) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+    const path = `${root}/dailyLogsByDate/${date}/meals/${meal}/entries`;
+    nutritionPendingSaves++;
+    renderNutritionSaveStatus();
+    try {
+      const result = await runValueTransaction(ref(db, path), (rows) =>
+        rows == null || Array.isArray(rows) ? change(rows || []) : undefined);
+      if (!result.committed) throw new Error("La comida cambió o no se encontró el registro.");
+      getDailyLog(date).meals[meal].entries = normalizeDailyLogs({
+        [date]: { meals: { [meal]: { entries: result.snapshot.val() } } },
+      })[date].meals[meal].entries;
+      nutritionSaveFailures.delete(path);
+      cacheNutrition();
+      renderMacrosView();
+      if ($recipesPanelShopping?.classList.contains("is-active")) renderShoppingView();
+      return true;
+    } catch (error) {
+      nutritionSaveFailures.add(path);
+      console.warn("[nutrition] cambio no confirmado", error);
+      return false;
+    } finally {
+      nutritionPendingSaves--;
+      renderNutritionSaveStatus();
+    }
+  }
+
+  async function persistConsumptionEntry(entry, { meal, date = selectedMacroDate } = {}) {
     const safeMeal = mealOrder.includes(meal || entry?.mealSlot) ? (meal || entry.mealSlot) : "breakfast";
-    log.meals[safeMeal].entries.unshift({ ...entry, mealSlot: safeMeal });
-    persistNutrition({ kind: "meal", meal: safeMeal, date });
-    renderMacrosView();
-    return { meal: safeMeal };
+    const value = JSON.parse(JSON.stringify({ ...entry, mealSlot:safeMeal }));
+    return changeMealEntries(date, safeMeal, (rows) =>
+      rows.some((row) => (row?.entryId || row?.id) === value.entryId) ? rows : [value, ...rows]);
   }
 
   async function saveEditedConsumption(date, meal, previousEntry, replacement) {
@@ -3765,8 +3791,8 @@ if ($recipeImportStatus) $recipeImportStatus.textContent = "";
 
   function closeRecipeModal(options = {}) {
     const { restoreFocus = true } = options;
-    clearRecipePhotoObjectUrl();
     if ($recipeForm?.dataset.saving === "true" && !options.afterSave) return;
+    clearRecipePhotoObjectUrl();
     if ($modalBackdrop) $modalBackdrop.classList.add("hidden");
     syncRecipeModalLayerState();
     if (restoreFocus) {
@@ -8059,18 +8085,21 @@ $recipeImportBtn?.addEventListener("click", () => {
     }
   }
 
-  function addProductToMeal(meal, product, grams = 100) {
-    if (!product) return;
+  async function addProductToMeal(meal, product, grams = 100) {
+    if (!product) return false;
+    const date = selectedMacroDate;
     const baseUnit = normalizeUnit(product.baseUnit || product.servingBaseUnit || "g") || "g";
     const entry = buildConsumptionEntryFromEditor({ product, amount: grams, unit: baseUnit, meal });
     const sideEffects = entry.sideEffects || buildProductSideEffects(product, 1);
-    persistConsumptionEntry(entry, { meal });
+    if (!await persistConsumptionEntry(entry, { meal, date })) return false;
     bumpMacroUsage("products", product.id);
-    applyRecipeSideEffects(sideEffects, selectedMacroDate, 1, "product");
+    applyRecipeSideEffects(sideEffects, date, 1, "product");
+    return true;
   }
 
-  function addRecipeToMeal(meal, recipe, servings = 1) {
-    if (!recipe) return;
+  async function addRecipeToMeal(meal, recipe, servings = 1) {
+    if (!recipe) return false;
+    const date = selectedMacroDate;
     const recipeCost = calculateRecipeCost(recipe, servings);
     const computedCost = Number.isFinite(Number(recipeCost?.total)) && Number(recipeCost.total) >= 0
       ? Number(recipeCost.total)
@@ -8078,16 +8107,15 @@ $recipeImportBtn?.addEventListener("click", () => {
     const sideEffects = buildRecipeSideEffects(recipe, servings);
     const entry = globalThis.BookshellNutrition.recipeEntry(recipe,servings,meal,{id:generateId(),now:Date.now(),computedCost,sideEffects});
 
-    getDailyLog(selectedMacroDate).meals[meal].entries.unshift(entry);
+    if (!await persistConsumptionEntry(entry, { meal, date })) return false;
     updateRecipe(recipe.id, {
       usageCount: (Number(recipe.usageCount) || 0) + 1,
       lastUsedAt: Date.now(),
     });
     bumpMacroUsage("recipes", recipe.id);
-    persistNutrition({ kind: "meal", meal });
-    renderMacrosView();
     logMacroEvent(["recipe"], "receta añadida con side effects", { recipeId: recipe.id, servings, productsResolved: sideEffects.productsResolved, productsTotal: sideEffects.productsTotal }, "info");
-    applyRecipeSideEffects(sideEffects, selectedMacroDate, 1, "recipe");
+    applyRecipeSideEffects(sideEffects, date, 1, "recipe");
+    return true;
   }
 
   function updateRecipeEntryFromIngredients(entry, ingredients) {
@@ -10873,7 +10901,7 @@ $recipeImportBtn?.addEventListener("click", () => {
     }
   });
 
-  $macroMeals?.addEventListener("click", (e) => {
+  $macroMeals?.addEventListener("click", async (e) => {
     const cancelSelBtn = e.target.closest("[data-macro-selection-cancel]");
     if (cancelSelBtn) {
       clearMacroSelection(cancelSelBtn.dataset.macroSelectionCancel);
@@ -10908,15 +10936,18 @@ $recipeImportBtn?.addEventListener("click", () => {
     const delBtn = e.target.closest("[data-macro-delete]");
     if (delBtn) {
       const [meal, idx] = String(delBtn.dataset.macroDelete || "").split(":");
-      const log = getDailyLog(selectedMacroDate);
-      const i = Number(idx);
-      if (log.meals?.[meal]?.entries?.[i]) {
-        const removed = log.meals[meal].entries.splice(i, 1)[0];
-        persistNutrition({ kind: "meal", meal });
-        renderMacrosView();
-        if (removed?.sideEffects) applyRecipeSideEffects(removed.sideEffects, selectedMacroDate, -1, removed.type || "entry");
-        else applyEntryHabitImpact(removed, selectedMacroDate, -1);
-      }
+      const date = selectedMacroDate;
+      const removed = getDailyLog(date).meals?.[meal]?.entries?.[Number(idx)];
+      const id = removed?.entryId || removed?.id;
+      if (!id || delBtn.disabled) return;
+      delBtn.disabled = true;
+      const matches = (row) => (row?.entryId || row?.id) === id;
+      const saved = await changeMealEntries(date, meal, (rows) =>
+        rows.filter(matches).length === 1 ? rows.filter((row) => !matches(row)) : undefined);
+      delBtn.disabled = false;
+      if (!saved) return;
+      if (removed.sideEffects) applyRecipeSideEffects(removed.sideEffects, date, -1, removed.type || "entry");
+      else applyEntryHabitImpact(removed, date, -1);
       return;
     }
 
@@ -10974,7 +11005,7 @@ $recipeImportBtn?.addEventListener("click", () => {
       startScannerPreview().catch(() => {});
     }
   });
-  $macroAddResults?.addEventListener("click", (e) => {
+  $macroAddResults?.addEventListener("click", async (e) => {
     const pBtn = e.target.closest("[data-add-product]");
     if (pBtn) {
       const wantedId = String(pBtn.dataset.addProduct || "").trim();
@@ -10990,8 +11021,12 @@ $recipeImportBtn?.addEventListener("click", () => {
     const rBtn = e.target.closest("[data-add-recipe]");
     if (rBtn) {
       const r = recipes.find((x) => x.id === rBtn.dataset.addRecipe);
-      addRecipeToMeal(macroModalState.meal, r, 1);
-      return closeMacroAddModal();
+      if (rBtn.disabled) return;
+      rBtn.disabled = true;
+      const saved = await addRecipeToMeal(macroModalState.meal, r, 1);
+      rBtn.disabled = false;
+      if (saved) closeMacroAddModal();
+      return;
     }
   });
 
@@ -11308,7 +11343,10 @@ $recipeImportBtn?.addEventListener("click", () => {
 	        }
 	        return;
 	      }
-	      addProductToMeal(_macroProductMeal || macroModalState.meal || "breakfast", saved, amountInBaseUnit);
+	      if (!await addProductToMeal(_macroProductMeal || macroModalState.meal || "breakfast", saved, amountInBaseUnit)) {
+          if ($macroProductSummary) $macroProductSummary.textContent = "No se guardó el consumo. Puedes volver a intentarlo.";
+          return;
+        }
 	    }
     closeMacroProductModal();
   }
